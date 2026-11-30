@@ -9,6 +9,7 @@ import { chatApi, modelsApi } from '@/lib/api-client';
 import { Loader2, Menu, X, ChevronLeft } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { freellm } from '@/lib/freellm';
+import { generateConversationTitle } from '@/lib/title-generator';
 
 function ChatPageFallback() {
   return (
@@ -104,6 +105,7 @@ function ChatPageContent() {
       setConversations(prev => [data.conversation, ...prev]);
       setCurrentConversationId(data.conversation.id);
       router.push(`/chat?conversation=${data.conversation.id}`);
+      setMobileSidebarOpen(false);
     } catch (error) {
       console.error('Failed to create conversation:', error);
     }
@@ -111,7 +113,11 @@ function ChatPageContent() {
 
   const handleSelectConversation = (id: string | null) => {
     setCurrentConversationId(id);
-    router.push(`/chat?conversation=${id}`);
+    if (id) {
+      router.push(`/chat?conversation=${id}`);
+    } else {
+      router.push('/chat');
+    }
     setMobileSidebarOpen(false);
   };
 
@@ -142,6 +148,8 @@ function ChatPageContent() {
 
   if (!user) return null;
 
+  const isMobile = typeof window !== 'undefined' && window.innerWidth < 1024;
+
   return (
     <div className="min-h-screen bg-core-bg">
       <Sidebar
@@ -153,32 +161,41 @@ function ChatPageContent() {
         user={user}
         collapsed={!sidebarOpen}
         onToggleCollapse={() => setSidebarOpen(!sidebarOpen)}
+        mobileOpen={mobileSidebarOpen}
+        onMobileClose={() => setMobileSidebarOpen(false)}
       />
 
       <div className={cn(
         'transition-all duration-300',
-        sidebarOpen ? 'lg:ml-72' : 'lg:ml-16'
+        isMobile ? 'lg:ml-0' : (sidebarOpen ? 'lg:ml-72' : 'lg:ml-16')
       )}>
-        <header className="fixed top-0 right-0 h-16 bg-core-bgSecondary/80 backdrop-blur-sm border-b border-core-border z-30 lg:ml-72 transition-all duration-300" style={{ left: sidebarOpen ? '288px' : '64px' }}>
+        <header className={cn(
+          'fixed top-0 right-0 h-16 bg-core-bgSecondary/80 backdrop-blur-sm border-b border-core-border z-30 transition-all duration-300',
+          isMobile ? 'left-0' : (sidebarOpen ? 'lg:left-[288px]' : 'lg:left-[64px]')
+        )}>
           <div className="flex items-center justify-between h-full px-4">
             <div className="flex items-center gap-4">
               <button
                 onClick={() => setMobileSidebarOpen(true)}
-                className="lg:hidden p-2 text-text-muted hover:text-text-primary hover:bg-core-cardHover rounded-lg"
+                className={cn(
+                  'p-2 text-text-muted hover:text-text-primary hover:bg-core-cardHover rounded-lg transition-colors',
+                  isMobile ? 'block' : 'lg:hidden'
+                )}
+                aria-label="Open sidebar"
               >
-                <Menu className="w-5 h-5" />
+                {mobileSidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
               </button>
               <h1 className="text-lg font-semibold text-text-primary hidden sm:block">CoreAI3D Chat</h1>
             </div>
             <div className="flex items-center gap-4">
-              <button onClick={logout} className="p-2 text-text-muted hover:text-red-400 hover:bg-red-400/10 rounded-lg transition-colors" title="Logout">
+              <button onClick={logout} className="p-2 text-text-muted hover:text-red-400 hover:bg-red-400/10 rounded-lg transition-colors min-h-[44px] min-w-[44px]" title="Logout">
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
               </button>
             </div>
           </div>
         </header>
 
-        <main className="pt-16 h-[calc(100vh-4rem)]">
+        <main className="pt-16 h-[calc(100dvh-4rem)] pb-safe overflow-hidden">
           <ChatWindow
             conversationId={currentConversationId}
             model={model}
@@ -188,22 +205,6 @@ function ChatPageContent() {
           />
         </main>
       </div>
-
-      {mobileSidebarOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden">
-          <div className="absolute inset-0 bg-black/50" onClick={() => setMobileSidebarOpen(false)} />
-          <Sidebar
-            conversations={conversations}
-            currentConversationId={currentConversationId}
-            onSelectConversation={handleSelectConversation}
-            onNewConversation={handleNewConversation}
-            onDeleteConversation={handleDeleteConversation}
-            user={user}
-            collapsed={false}
-            onToggleCollapse={() => {}}
-          />
-        </div>
-      )}
     </div>
   );
 }

@@ -42,6 +42,43 @@ export async function GET(
   }
 }
 
+export async function PATCH(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const user = getUserFromRequest(request);
+    if (!user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const { id } = await params;
+    const body = await request.json();
+    const { title } = body;
+
+    if (!title || !title.trim()) {
+      return NextResponse.json({ error: 'Title is required' }, { status: 400 });
+    }
+
+    // Sanitize title - max 100 chars
+    const sanitizedTitle = title.trim().substring(0, 100);
+
+    const result = db.prepare(`
+      UPDATE conversations SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?
+    `).run(sanitizedTitle, id, user.id);
+
+    if (result.changes === 0) {
+      return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
+    }
+
+    const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
+    return NextResponse.json({ conversation });
+  } catch (error) {
+    console.error('Update conversation error:', error);
+    return NextResponse.json({ error: 'Failed to update conversation' }, { status: 500 });
+  }
+}
+
 export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }

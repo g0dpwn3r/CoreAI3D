@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { verifyToken, getTokenFromHeader } from '@/lib/auth';
 import db from '@/lib/db';
 import { v4 as uuidv4 } from 'uuid';
+import { generateConversationTitle } from '@/lib/title-generator';
 
 function getUserFromRequest(request: NextRequest) {
   const authHeader = request.headers.get('authorization');
@@ -30,7 +31,8 @@ export async function POST(request: NextRequest) {
     
     if (!conversationId) {
       conversationId = uuidv4();
-      const title = message.substring(0, 50) + (message.length > 50 ? '...' : '');
+      // Use intelligent title generation
+      const title = generateConversationTitle(message) || message.substring(0, 50) + (message.length > 50 ? '...' : '');
       db.prepare(`
         INSERT INTO conversations (id, user_id, title, model)
         VALUES (?, ?, ?, ?)
@@ -127,32 +129,35 @@ export async function POST(request: NextRequest) {
             const rawText = rawChunks.join('');
             try {
               const parsed = JSON.parse(rawText);
+              let fallbackContent = '';
               if (parsed.response) {
-                if (isThinking) {
-                  isThinking = false;
-                  controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'generating' })}\n\n`));
-                }
-                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'token', content: parsed.response })}\n\n`));
-                fullResponse = parsed.response;
+                fallbackContent = parsed.response;
               } else if (parsed.message) {
+                fallbackContent = parsed.message;
+              }
+              if (fallbackContent) {
                 if (isThinking) {
                   isThinking = false;
                   controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'generating' })}\n\n`));
                 }
-                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'token', content: parsed.message })}\n\n`));
-                fullResponse = parsed.message;
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'token', content: fallbackContent })}\n\n`));
+                fullResponse = fallbackContent;
               }
             } catch {
               // Not JSON either, skip
             }
           }
 
+          // Always emit a terminal `done` event so the client can finalize
+          // streaming state, regardless of whether the backend streamed SSE
+          // or returned a single JSON payload.
           if (fullResponse) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'done', conversation_id: conversationId })}\n\n`));
             db.prepare(`
               INSERT INTO messages (id, conversation_id, role, content)
               VALUES (?, ?, 'assistant', ?)
             `).run(uuidv4(), conversationId, fullResponse);
-            
+
             db.prepare(`
               UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?
             `).run(conversationId);

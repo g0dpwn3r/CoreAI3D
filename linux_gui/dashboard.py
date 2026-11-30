@@ -3356,7 +3356,9 @@ class CoreAI3DDashboard(QMainWindow):
 
         # Connect Qt log handler to dashboard logger
         qt_handler = QtLogHandler(self.debug_log)
+        qt_handler.setLevel(logging.DEBUG)  # Capture all debug messages for the debugging tab
         qt_handler.setFormatter(logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
+        logging.getLogger().addHandler(qt_handler)
         logging.getLogger('dashboard').addHandler(qt_handler)
         logging.getLogger(__name__).addHandler(qt_handler)
 

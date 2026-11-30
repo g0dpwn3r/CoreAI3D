@@ -49,8 +49,8 @@ TRAINING_DATA_DIR_HOST = Path("/app/training_data")
 DEFAULT_HYPERPARAMS = {
     "learning_rate": 0.01,
     "epochs": 500,          # 500 epochs for convergence on small datasets
-    "layers": 3,            # 3 hidden layers
-    "neurons": 24,          # 24 neurons per hidden layer
+    "layers": 300,            # 3 hidden layers
+    "neurons": 24000,          # 24 neurons per hidden layer
     "batch_size": 16,
     "optimizer": "adam",
     "activation": "relu",

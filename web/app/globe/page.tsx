@@ -32,6 +32,7 @@ function GlobePageContent() {
   const { user, loading: authLoading } = useAuth();
   const [conversations, setConversations] = useState<any[]>([]);
   const [currentConversationId, setCurrentConversationId] = useState<string | null>(null);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   const bridge = useGlobeBridge({
     onEvent: (event) => {
@@ -65,6 +66,8 @@ function GlobePageContent() {
   }
   if (!user) return null;
 
+  const isMobile = typeof window !== 'undefined' && window.innerWidth < 1024;
+
   return (
     <div className="min-h-screen bg-core-bg">
       <Sidebar
@@ -75,29 +78,51 @@ function GlobePageContent() {
         onDeleteConversation={() => {}}
         user={user}
         collapsed={false}
+        mobileOpen={mobileSidebarOpen}
+        onMobileClose={() => setMobileSidebarOpen(false)}
       />
 
-      <div className={cn('transition-all duration-300 lg:ml-72')}>
-        <header className="fixed top-0 right-0 h-16 bg-core-bgSecondary/80 backdrop-blur-sm border-b border-core-border z-30 lg:ml-72" style={{ left: '288px' }}>
+      <div className={cn('transition-all duration-300', isMobile ? 'lg:ml-0' : 'lg:ml-72')}>
+        <header className={cn(
+          'fixed top-0 right-0 h-16 bg-core-bgSecondary/80 backdrop-blur-sm border-b border-core-border z-30 transition-all duration-300',
+          isMobile ? 'left-0' : 'lg:left-[288px]'
+        )}>
           <div className="flex items-center justify-between h-full px-4">
             <div className="flex items-center gap-4">
-              <h1 className="text-lg font-semibold text-text-primary">God's Eye View</h1>
+              <button
+                onClick={() => setMobileSidebarOpen(true)}
+                className={cn(
+                  'p-2 text-text-muted hover:text-text-primary hover:bg-core-cardHover rounded-lg transition-colors',
+                  isMobile ? 'block' : 'lg:hidden'
+                )}
+                aria-label="Open sidebar"
+              >
+                {mobileSidebarOpen ? (
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+                ) : (
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" /></svg>
+                )}
+              </button>
+              <h1 className="text-lg font-semibold text-text-primary hidden sm:block">God's Eye View</h1>
             </div>
             <div className="flex items-center gap-4">
               <button
                 onClick={() => router.push('/chat')}
-                className="p-2 text-text-muted hover:text-text-primary hover:bg-core-cardHover rounded-lg transition-colors" title="Back to chat">
+                className="p-2 text-text-muted hover:text-text-primary hover:bg-core-cardHover rounded-lg transition-colors min-h-[44px] min-w-[44px]" title="Back to chat">
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 01-1 1H5z" /></svg>
               </button>
             </div>
           </div>
         </header>
 
-        <main className="pt-16 h-[calc(100vh-4rem)] flex flex-col lg:flex-row">
+        <main className="pt-16 h-[calc(100vh-4rem)] flex flex-col lg:flex-row pb-safe">
           <div className="flex-1 min-w-0">
             <GlobeFrame />
           </div>
-          <aside className="w-80 border-l border-core-border flex flex-col">
+          <aside className={cn(
+            'w-full lg:w-80 border-t lg:border-t-0 lg:border-l border-core-border flex flex-col',
+            isMobile ? 'hidden lg:flex' : 'flex'
+          )}>
             <GlobeControl
               send={bridge.send}
               sendAndAwait={bridge.sendAndAwait}

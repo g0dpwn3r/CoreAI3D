@@ -71,6 +71,34 @@ private:
     double llmTemperature = 0.7;
     int llmMaxTokens = 512;
     std::string llmApiKey;
+    // FreeLLMAPI configuration (for vision-capable models)
+    std::string freellmApiUrl = "http://freellmapi:3001/v1";
+    std::string freellmApiKey = "";
+
+    // Math configuration (loaded from config.json "math" section)
+    double mathPrecision = 1e-10;
+    int mathMaxIterations = 1000;
+    double mathConvergenceThreshold = 1e-8;
+    double mathLearningRate = 0.01;
+    int mathBatchSize = 32;
+    int mathEpochs = 100;
+    std::string mathOptimizationAlgorithm = "gradient_descent";
+    std::string mathIntegrationMethod = "trapezoidal";
+    std::string mathDifferentiationMethod = "finite_difference";
+    std::string mathRandomDistribution = "uniform";
+    double mathNumericalDerivativeStep = 1e-5;
+    int mathIntegrationSteps = 1000;
+    int mathRandomSeed = 42;
+    std::string mathCheckpointDirectory = "checkpoints";
+    std::string mathCheckpointPrefix = "model_checkpoint";
+    std::string mathBestModelPrefix = "best_model";
+    int mathMaxCheckpointsToKeep = 5;
+    bool mathSaveOptimizerState = true;
+    bool mathSaveTrainingMetadata = true;
+    double mathPi = 3.14159265358979323846;
+    double mathE = 2.71828182845904523536;
+    double mathGoldenRatio = 1.618033988749895;
+    std::unique_ptr<MathModule> mathModule;
 
     // Database configuration
     std::string dbHost;

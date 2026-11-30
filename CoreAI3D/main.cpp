@@ -851,6 +851,13 @@ int main(int argc, char* argv[]) {
             apiServer.setPredictModule(std::move(predictor));
             std::cout << "[API MODE] Predict module initialized.\n";
 
+            // Initialize and register Math module with configuration from config.json
+            std::cout << "[API MODE] Initializing Math module...\n";
+            std::unique_ptr<MathModule> mathModule = std::make_unique<MathModule>("CoreAI3D_Math");
+            mathModule->initialize("config.json");
+            apiServer.addMathModule("CoreAI3D_Math", std::move(mathModule));
+            std::cout << "[API MODE] Math module initialized and registered.\n";
+
             // Start API Server
             std::cout << "[API MODE] Starting API Server...\n";
             if (!apiServer.start()) {

@@ -272,6 +272,9 @@ public:
     // Database integration for file datasets
     bool saveFileDataset(int& datasetId, const std::string& datasetName, const std::string& fileType);
 
+    // Save current training data (inputs/targets) to database as a dataset
+    bool saveDatasetToDatabase(int& datasetId, const std::string& datasetName, const std::string& description);
+
     bool isOfflineMode; // New member to track offline status
     int currentDatasetId; // Stores the ID of the currently loaded/saved dataset
     std::string currentDatasetName; // Stores the name of the currently loaded/saved dataset

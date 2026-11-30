@@ -138,6 +138,61 @@ bool APIServer::initialize(const std::string& configPath,
                     if (llmConfig.contains("api_key")) llmApiKey = llmConfig["api_key"];
                 }
 
+                // Load FreeLLMAPI configuration from environment variables
+                const char* freellmUrl = std::getenv("FREELLM_API_URL");
+                if (freellmUrl && freellmUrl[0] != '\0') {
+                    freellmApiUrl = freellmUrl;
+                }
+                const char* freellmKey = std::getenv("FREELLM_API_KEY");
+                if (freellmKey && freellmKey[0] != '\0') {
+                    freellmApiKey = freellmKey;
+                }
+
+                // Load Math configuration from config.json "math" section
+                if (config.contains("math")) {
+                    auto mathConfig = config["math"];
+                    if (mathConfig.contains("precision")) mathPrecision = mathConfig["precision"];
+                    if (mathConfig.contains("max_iterations")) mathMaxIterations = mathConfig["max_iterations"];
+                    if (mathConfig.contains("convergence_threshold")) mathConvergenceThreshold = mathConfig["convergence_threshold"];
+                    if (mathConfig.contains("learning_rate")) mathLearningRate = mathConfig["learning_rate"];
+                    if (mathConfig.contains("batch_size")) mathBatchSize = mathConfig["batch_size"];
+                    if (mathConfig.contains("epochs")) mathEpochs = mathConfig["epochs"];
+
+                    if (mathConfig.contains("algorithms")) {
+                        auto algorithms = mathConfig["algorithms"];
+                        if (algorithms.contains("optimization")) mathOptimizationAlgorithm = algorithms["optimization"];
+                        if (algorithms.contains("integration")) mathIntegrationMethod = algorithms["integration"];
+                        if (algorithms.contains("differentiation")) mathDifferentiationMethod = algorithms["differentiation"];
+                        if (algorithms.contains("random_distribution")) mathRandomDistribution = algorithms["random_distribution"];
+                    }
+
+                    if (mathConfig.contains("precision_settings")) {
+                        auto precisionSettings = mathConfig["precision_settings"];
+                        if (precisionSettings.contains("numerical_derivative_step")) mathNumericalDerivativeStep = precisionSettings["numerical_derivative_step"];
+                        if (precisionSettings.contains("integration_steps")) mathIntegrationSteps = precisionSettings["integration_steps"];
+                        if (precisionSettings.contains("random_seed")) mathRandomSeed = precisionSettings["random_seed"];
+                    }
+
+                    if (mathConfig.contains("checkpointing")) {
+                        auto checkpointing = mathConfig["checkpointing"];
+                        if (checkpointing.contains("checkpoint_directory")) mathCheckpointDirectory = checkpointing["checkpoint_directory"];
+                        if (checkpointing.contains("checkpoint_prefix")) mathCheckpointPrefix = checkpointing["checkpoint_prefix"];
+                        if (checkpointing.contains("best_model_prefix")) mathBestModelPrefix = checkpointing["best_model_prefix"];
+                        if (checkpointing.contains("max_checkpoints_to_keep")) mathMaxCheckpointsToKeep = checkpointing["max_checkpoints_to_keep"];
+                        if (checkpointing.contains("save_optimizer_state")) mathSaveOptimizerState = checkpointing["save_optimizer_state"];
+                        if (checkpointing.contains("save_training_metadata")) mathSaveTrainingMetadata = checkpointing["save_training_metadata"];
+                    }
+
+                    if (mathConfig.contains("constants")) {
+                        auto constants = mathConfig["constants"];
+                        if (constants.contains("pi")) mathPi = constants["pi"];
+                        if (constants.contains("e")) mathE = constants["e"];
+                        if (constants.contains("golden_ratio")) mathGoldenRatio = constants["golden_ratio"];
+                    }
+
+                    std::cout << "Math configuration loaded from config.json" << std::endl;
+                }
+
                 std::cout << "Configuration loaded from " << configPath << std::endl;
             } else {
                 std::cout << "Configuration file not found, using defaults" << std::endl;
@@ -578,7 +633,7 @@ json APIServer::processAPIRequest(const std::string& endpoint, const std::string
                     data["beta_key"] = keys[0];
                 }
                 if (!email.empty()) {
-                    data["email"] = email;
+                    data["email"] = to_valid_utf8(email);
                 }
 
                 return data;
@@ -610,12 +665,24 @@ json APIServer::processAPIRequest(const std::string& endpoint, const std::string
                 std::string key = requestData.value("key", "");
 
                 if (key.empty()) {
-                    return createErrorResponse("Beta key is required", 400);
+                    return createErrorResponse("Beta key is required", 400, json{{"error_code", "MISSING_KEY"}});
                 }
 
+                // Sanitize key for logging (don't log full key)
+                std::string sanitizedKeyForLog = to_valid_utf8(key);
+                sanitizedKeyForLog.erase(0, sanitizedKeyForLog.find_first_not_of(" \t\n\r\xEF\xBB\xBF"));
+                sanitizedKeyForLog.erase(sanitizedKeyForLog.find_last_not_of(" \t\n\r") + 1);
+                std::cout << "[DIAGNOSTIC] Beta validate request for key prefix: " 
+                          << (sanitizedKeyForLog.length() > 8 ? sanitizedKeyForLog.substr(0, 8) + "..." : sanitizedKeyForLog) << std::endl;
+
                 bool valid = false;
+                std::string errorDetail = "";
                 if (database) {
                     valid = database->validateBetaKey(key);
+                    if (!valid) {
+                        // Get detailed status from database
+                        errorDetail = database->getBetaKeyStatus(key);
+                    }
                 }
                 else {
                     valid = !key.empty();
@@ -625,29 +692,39 @@ json APIServer::processAPIRequest(const std::string& endpoint, const std::string
                     return json{
                         {"valid", true},
                         {"key", key},
-                        {"message", "Beta key is valid"}
+                        {"message", "Beta key is valid"},
+                        {"beta_key_status", "valid"}
                     };
                 }
 
-                return json{
-                    {"valid", false},
-                    {"error", "Beta key is invalid, expired, revoked or already used"}
-                };
+                json errorResponse = createErrorResponse("Beta key is invalid, expired, revoked or already used", 400, json{{"error_code", "INVALID_KEY"}});
+                errorResponse["beta_key_status"] = errorDetail.empty() ? "invalid" : errorDetail;
+                return errorResponse;
             }
             else if (method == "POST" && action == "use") {
                 std::string key = requestData.value("key", "");
                 std::string userId = requestData.value("user_id", "");
 
                 if (key.empty() || userId.empty()) {
-                    return json{
-                        {"success", false},
-                        {"error", "Beta key and user ID are required"}
-                    };
+                    return createErrorResponse("Beta key and user ID are required", 400, json{{"error_code", "MISSING_PARAMS"}});
                 }
 
+                // Sanitize key for logging (don't log full key)
+                std::string sanitizedKeyForLog = to_valid_utf8(key);
+                sanitizedKeyForLog.erase(0, sanitizedKeyForLog.find_first_not_of(" \t\n\r\xEF\xBB\xBF"));
+                sanitizedKeyForLog.erase(sanitizedKeyForLog.find_last_not_of(" \t\n\r") + 1);
+                std::cout << "[DIAGNOSTIC] Beta use request for key prefix: " 
+                          << (sanitizedKeyForLog.length() > 8 ? sanitizedKeyForLog.substr(0, 8) + "..." : sanitizedKeyForLog)
+                          << ", userId: " << userId << std::endl;
+
                 bool used = false;
+                std::string errorDetail = "";
                 if (database) {
                     used = database->useBetaKey(key, userId);
+                    if (!used) {
+                        // Get detailed status from database
+                        errorDetail = database->getBetaKeyStatus(key);
+                    }
                 }
                 else {
                     used = !key.empty() && !userId.empty();
@@ -657,14 +734,14 @@ json APIServer::processAPIRequest(const std::string& endpoint, const std::string
                     return json{
                         {"success", true},
                         {"key", key},
-                        {"message", "Beta key marked as used"}
+                        {"message", "Beta key marked as used"},
+                        {"beta_key_status", "used"}
                     };
                 }
 
-                return json{
-                    {"success", false},
-                    {"error", "Beta key could not be marked as used"}
-                };
+                json errorResponse = createErrorResponse("Beta key could not be marked as used", 400, json{{"error_code", "USE_FAILED"}});
+                errorResponse["beta_key_status"] = errorDetail.empty() ? "invalid" : errorDetail;
+                return errorResponse;
             }
             else if (method == "POST" && action == "toggle") {
                 std::string keyIdStr = requestData.value("id", "");
@@ -1778,6 +1855,10 @@ json APIServer::handleChatAPI(const std::string& action, const json& parameters,
             std::string messageType = parameters.value("messageType", "text");
             std::string sessionId = parameters.value("sessionId", "");
             std::string clientId = parameters.value("clientId", "");
+            // Extract files parameter (array of objects with name, type, content, isBase64)
+            json filesJson = parameters.value("files", json::array());
+            // Extract model parameter from request, fallback to configured default
+            std::string requestModel = parameters.value("model", "");
 
             if (message.empty()) {
                 return createErrorResponse("Message cannot be empty", 400);
@@ -1810,8 +1891,30 @@ json APIServer::handleChatAPI(const std::string& action, const json& parameters,
                 if (trainingModule) {
                     Language* lang = trainingModule->getLanguage();
                     if (lang) {
-                        lang->setLlmConfig(llmProvider, llmBaseUrl, llmModel, llmTemperature, llmMaxTokens, llmApiKey);
-                        responseMessage = lang->respond(message);
+                        // Use model from request if provided, otherwise use configured default
+                        std::string modelToUse = requestModel.empty() ? llmModel : requestModel;
+                        
+                        // Detect if model is a FreeLLMAPI model (vision-capable models)
+                        bool isFreeLLMModel = false;
+                        std::string lowerModel = modelToUse;
+                        std::transform(lowerModel.begin(), lowerModel.end(), lowerModel.begin(), ::tolower);
+                        if (lowerModel.find("nemotron") != std::string::npos ||
+                            lowerModel.find("auto") != std::string::npos ||
+                            lowerModel.find("fusion") != std::string::npos ||
+                            lowerModel.find("claude-") != std::string::npos ||
+                            lowerModel.find("glyph") != std::string::npos ||
+                            lowerModel.find("kilo") != std::string::npos ||
+                            lowerModel.find("free-router") != std::string::npos) {
+                            isFreeLLMModel = true;
+                        }
+                        
+                        // Use FreeLLMAPI provider for vision-capable models
+                        std::string providerToUse = isFreeLLMModel ? "freellmapi" : llmProvider;
+                        std::string baseUrlToUse = isFreeLLMModel ? freellmApiUrl : llmBaseUrl;
+                        std::string apiKeyToUse = isFreeLLMModel ? freellmApiKey : llmApiKey;
+                        
+                        lang->setLlmConfig(providerToUse, baseUrlToUse, modelToUse, llmTemperature, llmMaxTokens, apiKeyToUse);
+                        responseMessage = lang->respond(message, filesJson);
                     usedWebSearch = lang->getLastResponseUsedWebSearch();
                     webSearchQuery = lang->getLastWebSearchQuery();
                 } else {
@@ -2521,6 +2624,136 @@ json APIServer::handleTrainAPI(const std::string& action, const json& parameters
                 return createErrorResponse("Preprocessing failed: " + std::string(e.what()), 500);
             }
         }
+        else if (action == "save_dataset" && method == "POST") {
+            // Save current training data (inputs/targets) to database as a dataset
+            // Requires USE_MYSQL to be defined
+            std::string datasetName = parameters.value("dataset_name", "saved_dataset");
+            std::string description = parameters.value("description", "Dataset saved via API");
+            int datasetId = -1;
+
+            if (!trainingModule->isOfflineMode) {
+                bool saved = trainingModule->saveDatasetToDatabase(datasetId, datasetName, description);
+                json response = {
+                    {"status", saved ? "saved" : "failed"},
+                    {"dataset_id", datasetId},
+                    {"dataset_name", datasetName},
+                    {"message", saved ? "Dataset saved to database successfully" : "Failed to save dataset to database"},
+                    {"timestamp", getTimestampString()}
+                };
+                return response;
+            } else {
+                return createErrorResponse("Cannot save dataset to database in offline mode", 400);
+            }
+        }
+        else if (action == "load_targets" && method == "POST") {
+            // Load target CSV file for supervised learning
+            std::string filename = parameters.value("filename", "");
+            bool hasHeader = parameters.value("has_header", true);
+            bool containsText = parameters.value("contains_text", false);
+            char delimiter = parameters.value("delimiter", ',');
+            int datasetId = -1;
+
+            if (filename.empty()) {
+                return createErrorResponse("Filename is required for load_targets", 400);
+            }
+
+            // Resolve relative paths
+            std::filesystem::path filePath(filename);
+            if (filePath.is_relative()) {
+                std::filesystem::path projectRoot = std::filesystem::current_path();
+                std::filesystem::path absolutePath = projectRoot / filePath;
+                if (std::filesystem::exists(absolutePath)) {
+                    filename = absolutePath.string();
+                }
+            }
+
+            if (!std::filesystem::exists(filename)) {
+                return createErrorResponse("Target file not found: " + filename, 404);
+            }
+
+            bool loaded = trainingModule->loadTargetsCSV(filename, delimiter, hasHeader, containsText, datasetId);
+
+            json response = {
+                {"status", loaded ? "loaded" : "failed"},
+                {"filename", filename},
+                {"dataset_id", datasetId},
+                {"output_size", trainingModule->outputSize},
+                {"message", loaded ? "Target CSV loaded successfully" : "Failed to load target CSV"},
+                {"timestamp", getTimestampString()}
+            };
+            return response;
+        }
+        else if (action == "save_model" && method == "POST") {
+            // Save trained model to database
+            // Requires USE_MYSQL to be defined
+            int datasetId = parameters.value("dataset_id", -1);
+
+            if (!trainingModule->isOfflineMode) {
+                if (datasetId <= 0) {
+                    // Try to use current dataset ID if available
+                    datasetId = trainingModule->currentDatasetId;
+                }
+                if (datasetId <= 0) {
+                    return createErrorResponse("Valid dataset_id is required to save model", 400);
+                }
+                bool saved = trainingModule->saveModel(datasetId);
+                json response = {
+                    {"status", saved ? "saved" : "failed"},
+                    {"dataset_id", datasetId},
+                    {"message", saved ? "Model saved to database successfully" : "Failed to save model to database"},
+                    {"timestamp", getTimestampString()}
+                };
+                return response;
+            } else {
+                return createErrorResponse("Cannot save model to database in offline mode", 400);
+            }
+        }
+        else if (action == "auto_size_io" && method == "POST") {
+            // Dynamic I/O sizing - automatically determine input and output sizes from loaded data
+            // This analyzes the currently loaded data and sets inputSize/outputSize accordingly
+            if (trainingModule->numSamples == 0) {
+                return createErrorResponse("No data loaded. Load a dataset first.", 400);
+            }
+
+            // Determine input size from first input sample using public getters
+            const auto& inputs = trainingModule->getInputs();
+            const auto& targets = trainingModule->getTargets();
+            int detectedInputSize = 0;
+            int detectedOutputSize = 0;
+
+            if (!inputs.empty() && !inputs[0].empty()) {
+                detectedInputSize = inputs[0].size();
+            }
+
+            if (!targets.empty() && !targets[0].empty()) {
+                detectedOutputSize = targets[0].size();
+            }
+
+            // Allow override via parameters
+            if (parameters.contains("input_size")) {
+                detectedInputSize = parameters["input_size"];
+            }
+            if (parameters.contains("output_size")) {
+                detectedOutputSize = parameters["output_size"];
+            }
+
+            if (detectedInputSize <= 0 || detectedOutputSize <= 0) {
+                return createErrorResponse("Could not determine valid input/output sizes from data", 400);
+            }
+
+            trainingModule->inputSize = detectedInputSize;
+            trainingModule->outputSize = detectedOutputSize;
+
+            json response = {
+                {"status", "sized"},
+                {"input_size", detectedInputSize},
+                {"output_size", detectedOutputSize},
+                {"num_samples", trainingModule->numSamples},
+                {"message", "Input/output sizes automatically determined from data"},
+                {"timestamp", getTimestampString()}
+            };
+            return response;
+        }
         else {
             return createErrorResponse("Unknown training action: " + action + " with method " + method, 400);
         }
@@ -2638,8 +2871,16 @@ void APIServer::handleRequestInternal(http::request<http::string_body>&& req, tc
 }
 
 json APIServer::parseRequestBody(const std::string& body) {
+    // Sanitize the body to handle invalid UTF-8 (e.g., BOM 0xEF 0xBB 0xBF from file/clipboard)
+    // before passing to nlohmann::json::parse which throws on invalid UTF-8
+    std::string sanitizedBody = to_valid_utf8(body);
+    
+    // Trim whitespace and BOM
+    sanitizedBody.erase(0, sanitizedBody.find_first_not_of(" \t\n\r\xEF\xBB\xBF"));
+    sanitizedBody.erase(sanitizedBody.find_last_not_of(" \t\n\r") + 1);
+
     try {
-        return json::parse(body);
+        return json::parse(sanitizedBody);
     }
     catch (const std::exception&) {
         return json::object();
@@ -3934,7 +4175,13 @@ bool APIServer::addWebModule(const std::string& name, std::unique_ptr<WebModule>
 }
 
 bool APIServer::addMathModule(const std::string& name, std::unique_ptr<MathModule> module) {
-    // TODO: Implement module registration
+    if (!module) return false;
+    // Apply math configuration from config.json
+    module->setPrecision(static_cast<float>(mathPrecision));
+    module->setMaxIterations(mathMaxIterations);
+    module->setConvergenceThreshold(static_cast<float>(mathConvergenceThreshold));
+    mathModule = std::move(module);
+    std::cout << "Math module registered with configuration from config.json" << std::endl;
     return true;
 }
 
