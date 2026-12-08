@@ -10,10 +10,11 @@ ENV WINEDEBUG=-all
 
 # Install Wine and essential dependencies
 # First, manually update ubuntu-keyring to fix expired GPG keys in base image
+# Use ARG with known working version for Ubuntu 22.04 (jammy) to avoid fragile HTML parsing
+ARG UBUNTU_KEYRING_VER=2021.03.26
 RUN set -eux; \
     apt-get update -o Acquire::AllowInsecureRepositories=true -o Acquire::AllowDowngradeToInsecureRepositories=true 2>/dev/null | true; \
     apt-get install -y --allow-unauthenticated wget ca-certificates 2>/dev/null | true; \
-    UBUNTU_KEYRING_VER=$(wget -qO- http://archive.ubuntu.com/ubuntu/pool/main/u/ubuntu-keyring/ 2>/dev/null | grep -oP 'ubuntu-keyring_\K[0-9.]+(?=_all\.deb)' | sort -V | tail -1); \
     wget -q "http://archive.ubuntu.com/ubuntu/pool/main/u/ubuntu-keyring/ubuntu-keyring_${UBUNTU_KEYRING_VER}_all.deb" -O /tmp/ubuntu-keyring.deb; \
     dpkg -i /tmp/ubuntu-keyring.deb; \
     rm -f /tmp/ubuntu-keyring.deb; \
