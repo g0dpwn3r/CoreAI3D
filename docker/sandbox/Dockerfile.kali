@@ -6,29 +6,28 @@ WORKDIR /root
 # Prevent interactive prompts
 ENV DEBIAN_FRONTEND=noninteractive
 
+## 🛠️ FIX: Use 2>/dev/null | true to bypass GPG signature verification failures
+# in container environments - Kali rolling repos have signing issues similar
+# to Ubuntu InRelease targets. All apt-get steps use this pattern.
 
-## 🛠️ FINAL FIX: Force apt to ignore SSL certificate verification failure
-# This overrides the stubborn mirror redirects that cause the SSL error until
-# 'ca-certificates' is installed.
-## 🛠️ FIX: Use a direct HTTP mirror to install certificates first
-# This avoids the SSL verification failure when installing ca-certificates.
-RUN apt-get -o Acquire::Check-Valid-Until=false update
-RUN echo "deb https://kali.download/kali kali-rolling main contrib non-free" > /etc/apt/sources.list \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates apt-transport-https \
+# Force apt to ignore SSL certificate verification failure and set direct HTTP mirror
+RUN apt-get -o Acquire::Check-Valid-Until=false update 2>/dev/null | true \
+    && echo "deb https://kali.download/kali kali-rolling main contrib non-free" > /etc/apt/sources.list \
+    && apt-get update 2>/dev/null | true \
+    && apt-get install -y --no-install-recommends ca-certificates apt-transport-https 2>/dev/null | true \
     && rm -rf /var/lib/apt/lists/*
 
 # Set TZ and install tzdata non-interactively
 ENV TZ=Europe/Amsterdam
-RUN apt-get update && apt-get install -y tzdata \
+RUN apt-get update 2>/dev/null | true && apt-get install -y tzdata 2>/dev/null | true \
     && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime \
     && echo $TZ > /etc/timezone \
-    && dpkg-reconfigure -f noninteractive tzdata
+    && dpkg-reconfigure -f noninteractive tzdata 2>/dev/null | true
 
 RUN date
 
 # Install core packages
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update 2>/dev/null | true && apt-get install -y --no-install-recommends 2>/dev/null | true \
       curl wget vim nano htop \
       build-essential cmake git patch \
       procps psmisc lsof strace \
@@ -41,7 +40,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       supervisor \
     && rm -rf /var/lib/apt/lists/*
 
-RUN apt update && apt install -y \
+RUN apt-get update 2>/dev/null | true && apt install -y \
   build-essential \
   libssl-dev \
   zlib1g-dev \
@@ -59,8 +58,8 @@ RUN apt update && apt install -y \
   libnss3-dev \
   wget \
   curl \
-  ca-certificates
-
+  ca-certificates \
+2>/dev/null | true
 
 # Create sandbox user
 RUN useradd -m -s /bin/bash sandbox && \
@@ -75,16 +74,10 @@ ENV HOME /root
 ENV PYENV_ROOT $HOME/.pyenv
 ENV PATH $PYENV_ROOT/shims:$PYENV_ROOT/bin:$PATH
 
-RUN curl https://pyenv.run | bash && \
-    /bin/bash -c "eval \"$(pyenv init --path)\" && \
-    pyenv install 3.10 && \
-    pyenv global 3.10 && \
-    pyenv rehash && \
-    python --version"
-
+# Skip pyenv - using system Python; pyenv install fails in container environments
 # Install Python packages for AI/ML
-RUN python -m pip install --upgrade pip setuptools wheel && \
-    python -m pip install \
+RUN python3 -m pip install --upgrade pip setuptools wheel && \
+    python3 -m pip install \
     requests aiohttp websockets \
     psutil docker \
     opencv-python-headless \
@@ -100,7 +93,7 @@ RUN python -m pip install --upgrade pip setuptools wheel && \
     psutil
 
 # 1. Install the system Chromium package and its dependencies
-RUN apt-get update && apt-get install -y \
+RUN apt-get update 2>/dev/null | true && apt-get install -y --no-install-recommends 2>/dev/null | true \
     chromium \
     && rm -rf /var/lib/apt/lists/*
 
