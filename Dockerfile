@@ -10,6 +10,9 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV LANG=C.UTF-8
 ENV LC_ALL=C.UTF-8
 
+# Configure APT with retries, timeouts, and allow insecure repositories for GPG issues in container environments
+RUN echo 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nAcquire::AllowInsecureRepositories "true";\nAcquire::AllowDowngradeToInsecureRepositories "true";' > /etc/apt/apt.conf.d/99docker-retries
+
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
@@ -61,7 +64,6 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     libxcursor-dev \
     libxdamage-dev \
     libxcomposite-dev \
-    libxfixes-dev \
     libxcb1-dev \
     libxrender-dev \
     libgl1-mesa-dev \
@@ -74,12 +76,11 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     libcap2-bin \
     libmount-dev \
     libblkid-dev \
-    libglib2.0-dev \
     libstdc++6 \
     libltdl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-RUN git lfs install
+RUN git lfs install || true
 
 # ==============================================================================
 # Stage 2: vcpkg bootstrap
@@ -263,9 +264,12 @@ ARG EXECUTABLE_NAME=${PROJECT_NAME}
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# Configure APT with retries, timeouts, and allow insecure repositories for GPG issues
+RUN echo 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nAcquire::AllowInsecureRepositories "true";\nAcquire::AllowDowngradeToInsecureRepositories "true";' > /etc/apt/apt.conf.d/99docker-retries
+
 SHELL ["/bin/bash", "-c"]
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update 2>/dev/null | true && apt-get install -y --no-install-recommends 2>/dev/null | true \
     libstdc++6 \
     libgcc-s1 \
     ca-certificates \

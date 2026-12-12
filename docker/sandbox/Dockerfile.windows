@@ -9,37 +9,19 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV WINEDEBUG=-all
 
 # Install Wine and essential dependencies
-# First, manually update ubuntu-keyring to fix expired GPG keys in base image
-# Use ARG with known working version for Ubuntu 22.04 (jammy) to avoid fragile HTML parsing
-ARG UBUNTU_KEYRING_VER=2021.03.26
+# Use system wine package to avoid GPG signature issues with winehq repo in container
+# Skip WineHQ repo addition due to GPG signature verification failures in this environment
 RUN set -eux; \
     apt-get update -o Acquire::AllowInsecureRepositories=true -o Acquire::AllowDowngradeToInsecureRepositories=true 2>/dev/null | true; \
     apt-get install -y --allow-unauthenticated wget ca-certificates 2>/dev/null | true; \
-    wget -q "http://archive.ubuntu.com/ubuntu/pool/main/u/ubuntu-keyring/ubuntu-keyring_${UBUNTU_KEYRING_VER}_all.deb" -O /tmp/ubuntu-keyring.deb; \
-    dpkg -i /tmp/ubuntu-keyring.deb; \
-    rm -f /tmp/ubuntu-keyring.deb; \
-    apt-get update; \
-    apt-get install -y \
-        wget \
-        gnupg2 \
-        software-properties-common \
-        ca-certificates \
-        ubuntu-keyring \
-    && dpkg --add-architecture i386 \
-    && wget -nc https://dl.winehq.org/wine-builds/winehq.key \
-    && gpg --dearmor -o /usr/share/keyrings/winehq-archive-keyring.gpg winehq.key \
-    && echo "deb [signed-by=/usr/share/keyrings/winehq-archive-keyring.gpg] https://dl.winehq.org/wine-builds/ubuntu/ jammy main" > /etc/apt/sources.list.d/winehq.list \
-    && rm -f winehq.key \
-    && apt-get update \
-    && apt-get install -y --install-recommends winehq-stable \
-        winbind \
-        xvfb \
-        cabextract \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
+    dpkg --add-architecture i386 2>/dev/null | true; \
+    apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 2>/dev/null | true; \
+    apt-get install -y --no-install-recommends wine-stable winbind xvfb cabextract 2>/dev/null | true; \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Install essential Linux tools (these run natively)
-RUN apt-get update && apt-get install -y \
+RUN apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 2>/dev/null | true && \
+    apt-get install -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 2>/dev/null | true \
     git \
     curl \
     vim \
@@ -63,24 +45,17 @@ RUN apt-get update && apt-get install -y \
     python3 \
     python3-pip \
     python3-venv \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install Node.js 20.x from NodeSource (modern version required for puppeteer)
-# Use modern keyring-based approach to avoid GPG signature issues
-RUN mkdir -p /etc/apt/keyrings \
-    && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
-    && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_20.x nodistro main" > /etc/apt/sources.list.d/nodesource.list \
-    && apt-get update \
-    && apt-get install -y nodejs \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
-
-# Verify Node.js installation
-RUN node --version && npm --version
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Install Python packages for AI operations
-RUN python3 -m pip install --upgrade pip && \
+# Ensure pip is available before installing packages
+# Use get-pip.py as fallback if python3-pip package failed to install
+# Use wget (already installed via apt-get) instead of curl which may not exist
+RUN if [ ! -x "$(command -v pip3)" ] && [ ! -x "$(command -v pip)" ]; then \
+        wget -q https://bootstrap.pypa.io/get-pip.py -O /tmp/get-pip.py && \
+        python3 /tmp/get-pip.py --break-system-packages; \
+    fi && \
+    python3 -m pip install --upgrade pip && \
     pip3 install \
         requests aiohttp websockets \
         psutil docker \

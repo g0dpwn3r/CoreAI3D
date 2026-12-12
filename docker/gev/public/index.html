@@ -225,8 +225,11 @@ import { ToneMappingShader } from 'three/addons/shaders/ToneMappingShader.js';
         CONFIG.globeRadius * Math.sin(phi) * Math.sin(theta)
       );
       
+      // Rotate target to match globe's current rotation
+      const rotatedTarget = new THREE.Vector3().copy(target).applyAxisAngle(new THREE.Vector3(0, 1, 0), -globeMesh.rotation.y);
+      
       // Animate camera to target
-      animateCameraTo(target, distance, 2000);
+      animateCameraTo(rotatedTarget, distance, 2000);
       
       sendEvent('gev:view_context', { location: locationId, name: location.name });
       return { ok: true, location: location.name };
@@ -384,8 +387,8 @@ import { ToneMappingShader } from 'three/addons/shaders/ToneMappingShader.js';
     
     function captureScreenshot() {
       return new Promise((resolve) => {
-        // Render a frame
-        renderer.render(scene, camera);
+        // Render a frame with post-processing (bloom, FXAA, gamma correction)
+        composer.render();
         
         // Convert to data URL
         const dataUrl = renderer.domElement.toDataURL('image/png');
@@ -879,14 +882,14 @@ import { ToneMappingShader } from 'three/addons/shaders/ToneMappingShader.js';
       composer.setSize(width, height);
       bloomPass.setSize(width, height);
       
-      // Update FXAA resolution
-      const fxaaPass = composer.passes.find(p => p.material && p.material.uniforms.resolution);
+      // Update FXAA resolution with null-safe check
+      const fxaaPass = composer.passes.find(p => p.material !== null && p.material !== undefined && p.material.uniforms !== undefined && p.material.uniforms.resolution !== undefined);
       if (fxaaPass) {
         fxaaPass.material.uniforms['resolution'].value.set(1 / width, 1 / height);
       }
       
-      // Update tone mapping exposure if needed
-      const tonePass = composer.passes.find(p => p.material && p.material.uniforms.exposure);
+      // Update tone mapping exposure if needed with null-safe check
+      const tonePass = composer.passes.find(p => p.material !== null && p.material !== undefined && p.material.uniforms !== undefined && p.material.uniforms.exposure !== undefined);
       if (tonePass) {
         tonePass.material.uniforms['exposure'].value = 1.2;
       }

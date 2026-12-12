@@ -2446,14 +2446,26 @@ fun main() {
 }
 )";
     } else {
-        filename = "hello.txt";
-        code = "Hello, World!\n";
+        // Try FreeLLMAPI for code generation request
+        std::string prompt = "The user wants code generated but the programming language wasn't recognized. "
+                             "Ask them what specific code they want me to generate, and provide a helpful response. "
+                             "Keep it concise - just ask what they're trying to build.";
+        std::string llmResponse = callFreeLLMApi(prompt, "", nlohmann::json::array());
+        if (!llmResponse.empty()) {
+            // Build Markdown response with code fences so the frontend's
+            // parseMessage() can extract the code and render it in the Code Canvas.
+            std::string markdown = "Here's the response:\n\n```text\n" + llmResponse + "\n```\n";
+            return markdown;
+        }
+        // Fallback: language not recognized, ask user to clarify
+        filename = "unsupported.txt";
+        code = "Language not recognized. Please specify a programming language (python, cpp, javascript, etc.) or describe the code you want me to generate.\n";
+        
+        // Build Markdown response with code fences so the frontend's
+        // parseMessage() can extract the code and render it in the Code Canvas.
+        std::string markdown = "Here's the " + filename + ":\n\n```" + lang + "\n" + code + "\n```\n";
+        return markdown;
     }
-    
-    // Build Markdown response with code fences so the frontend's
-    // parseMessage() can extract the code and render it in the Code Canvas.
-    std::string markdown = "Here's the " + filename + ":\n\n```" + lang + "\n" + code + "\n```\n";
-    return markdown;
 }
 
 std::string Language::respond(const std::string& message) {

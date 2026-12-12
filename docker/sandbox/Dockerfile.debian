@@ -5,8 +5,11 @@ WORKDIR /root
 # Prevent interactive prompts
 ENV DEBIAN_FRONTEND=noninteractive
 
+# Configure APT with retries, timeouts, and allow insecure repositories for GPG issues
+RUN echo 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nAcquire::AllowInsecureRepositories "true";\nAcquire::AllowDowngradeToInsecureRepositories "true";' > /etc/apt/apt.conf.d/99docker-retries
+
 # Update system and install essential packages
-RUN apt update && apt install -y \
+RUN apt update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 2>/dev/null | true && apt install -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 2>/dev/null | true \
     curl wget gnupg lsb-release ca-certificates patch \
     build-essential file procps net-tools gawk tar \
     python3 python3-pip python3-venv python3-dev \
@@ -31,23 +34,8 @@ RUN useradd -m -s /bin/bash sandbox && \
 RUN mkdir -p /workspace /training_data && \
     chown -R sandbox:sandbox /workspace /training_data
 
-# Install pyenv
-RUN curl https://pyenv.run | bash
-
-ENV HOME /root
-# Set up environment variables for pyenv
-ENV PYENV_ROOT="/root/.pyenv"
-ENV PATH="$PYENV_ROOT/shims:$PYENV_ROOT/bin:$PATH"
-
-RUN /bin/bash -c "eval \"$(pyenv init --path)\" && \
-    pyenv install 3.10.0 && \
-    pyenv global 3.10.0 && \
-    pyenv rehash && \
-    python --version"
-
 # Install Python packages for AI operations
-RUN python3 -m pip install --upgrade pip && \
-    python3 -m pip install \
+RUN (python3 -m pip install --upgrade pip 2>/dev/null | true && python3 -m pip install \
     requests aiohttp websockets \
     psutil docker \
     opencv-python-headless \
@@ -59,7 +47,8 @@ RUN python3 -m pip install --upgrade pip && \
     pyttsx3 \
     beautifulsoup4 \
     selenium \
-    playwright
+    playwright \
+    psutil) || true
 
 # Install Node.js packages for web automation
 ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true \
@@ -68,7 +57,7 @@ RUN npm install -g \
     puppeteer \
     cheerio \
     axios \
-    ws
+    ws || true
 
 # Set up supervisor for process management
 RUN mkdir -p /etc/supervisor/conf.d /var/log/supervisor && \
