@@ -1,4 +1,8 @@
 #include "Database.hpp"
+#include <cstdint>
+#include <chrono>
+#include <sstream>
+#include <iomanip>
 
 // Constructor
 Database::Database(const std::string& host, unsigned int port,
@@ -69,6 +73,7 @@ Database::Database(const std::string& host, unsigned int port,
                     );
                     tempSettings.set(mysqlx::SessionOption::SSL_MODE, mysqlSslMode);
                     mysqlx::Session tempSession(tempSettings);
+                    tempSession.sql("SET NAMES utf8mb4").execute();
                     if (verbose) { std::cout << "DEBUG: Temporary session created successfully" << std::endl; }
 
                     std::string createDbQuery = "CREATE DATABASE IF NOT EXISTS " + schemaName;
@@ -120,6 +125,7 @@ Database::Database(const std::string& host, unsigned int port,
             );
             mainSettings.set(mysqlx::SessionOption::SSL_MODE, mysqlSslMode);
             session = std::make_unique<mysqlx::Session>(mainSettings);
+            session->sql("SET NAMES utf8mb4").execute();
             if (verbose) { std::cout << "DEBUG: Main session created successfully" << std::endl; }
             std::cout << "Database connection established successfully to " << host << ":" << port << "/" << schemaName << std::endl;
         } catch (const mysqlx::Error& mysqlEx) {
@@ -140,6 +146,7 @@ Database::Database(const std::string& host, unsigned int port,
                     );
                     altSettings.set(mysqlx::SessionOption::SSL_MODE, mysqlSslMode);
                     mysqlx::Session tempSession(altSettings);
+                    tempSession.sql("SET NAMES utf8mb4").execute();
                     tempSession.sql("USE " + schemaName).execute();
                     session = std::make_unique<mysqlx::Session>(altSettings);
                     if (verbose) { std::cout << "DEBUG: Alternative connection method successful" << std::endl; }
@@ -428,6 +435,88 @@ void Database::createTables() {
         // api_keys table is created lazily by saveAPIKey() with the correct schema.
         // See the CREATE TABLE IF NOT EXISTS in saveAPIKey().
 
+        // Creator Identity table (Phase 1)
+        session->sql("CREATE TABLE IF NOT EXISTS " + dbSchema + ".creator_identity ("
+                        "id INT AUTO_INCREMENT PRIMARY KEY,"
+                        "full_name VARCHAR(255) NOT NULL,"
+                        "role VARCHAR(255) NOT NULL,"
+                        "project VARCHAR(255) NOT NULL,"
+                        "website VARCHAR(512),"
+                        "github VARCHAR(512),"
+                        "description TEXT,"
+                        "updated_by VARCHAR(255),"
+                        "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+                        "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
+                        ")").execute();
+
+        // User memories table (Phase 2)
+        session->sql("CREATE TABLE IF NOT EXISTS " + dbSchema + ".user_memories ("
+                        "id BIGINT AUTO_INCREMENT PRIMARY KEY,"
+                        "user_id VARCHAR(255) NOT NULL,"
+                        "category VARCHAR(64) NOT NULL,"
+                        "key_name VARCHAR(255),"
+                        "content TEXT NOT NULL,"
+                        "embedding JSON,"
+                        "metadata TEXT,"
+                        "source_conversation_id BIGINT,"
+                        "confidence FLOAT DEFAULT 1.0,"
+                        "verified TINYINT(1) DEFAULT 0,"
+                        "is_active TINYINT(1) DEFAULT 1,"
+                        "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+                        "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+                        "INDEX idx_user_category (user_id, category),"
+                        "INDEX idx_user_active (user_id, is_active),"
+                        "INDEX idx_category (category)"
+                        ")").execute();
+
+        // Knowledge base table (Phase 4)
+        session->sql("CREATE TABLE IF NOT EXISTS " + dbSchema + ".knowledge_base ("
+                        "id BIGINT AUTO_INCREMENT PRIMARY KEY,"
+                        "topic VARCHAR(255) NOT NULL,"
+                        "content TEXT NOT NULL,"
+                        "source_url VARCHAR(1024),"
+                        "source_type VARCHAR(64),"
+                        "verified TINYINT(1) DEFAULT 0,"
+                        "retrieval_count INT DEFAULT 0,"
+                        "last_verified_at TIMESTAMP NULL,"
+                        "embedding JSON,"
+                        "metadata TEXT,"
+                        "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+                        "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+                        "INDEX idx_topic (topic),"
+                        "INDEX idx_verified (verified),"
+                        "INDEX idx_source_type (source_type)"
+                        ")").execute();
+
+        // Answer feedback table (Phase 8)
+        session->sql("CREATE TABLE IF NOT EXISTS " + dbSchema + ".answer_feedback ("
+                        "id BIGINT AUTO_INCREMENT PRIMARY KEY,"
+                        "user_id VARCHAR(255) NOT NULL,"
+                        "conversation_id BIGINT NOT NULL,"
+                        "message_id BIGINT NOT NULL,"
+                        "rating VARCHAR(32) NOT NULL,"
+                        "comment TEXT,"
+                        "answer_snapshot TEXT,"
+                        "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+                        "INDEX idx_user_rating (user_id, rating),"
+                        "INDEX idx_conversation (conversation_id)"
+                        ")").execute();
+
+        // Project index table (Phase 7)
+        session->sql("CREATE TABLE IF NOT EXISTS " + dbSchema + ".project_index ("
+                        "id BIGINT AUTO_INCREMENT PRIMARY KEY,"
+                        "file_path VARCHAR(1024) NOT NULL,"
+                        "file_type VARCHAR(64),"
+                        "language VARCHAR(64),"
+                        "summary TEXT,"
+                        "symbols JSON,"
+                        "dependencies JSON,"
+                        "last_indexed TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+                        "content_hash VARCHAR(128),"
+                        "INDEX idx_file_path (file_path),"
+                        "INDEX idx_language (language)"
+                        ")").execute();
+
         // beta_keys table stores CA3D- prefixed beta keys used for coreai3d.nl registration.
         session->sql("CREATE TABLE IF NOT EXISTS " + dbSchema + ".beta_keys ("
                         "id INT AUTO_INCREMENT PRIMARY KEY,"
@@ -442,6 +531,10 @@ void Database::createTables() {
                         "INDEX idx_beta_key (`beta_key`),"
                         "INDEX idx_email (email)"
                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci").execute();
+
+        // Convert any pre-existing beta_keys table to utf8mb4 (CREATE TABLE
+        // IF NOT EXISTS does not change the charset of an existing table).
+        session->sql("ALTER TABLE " + dbSchema + ".beta_keys CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci").execute();
 
         std::cout << "Created main database tables in schema " << dbSchema << std::endl;
         createPredictionResultsTable();
@@ -1225,13 +1318,19 @@ void Database::saveBetaKey(const std::string& key, const std::string& descriptio
                         "INDEX idx_email (email)"
                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci").execute();
 
-        session->sql("INSERT INTO " + dbSchema + ".beta_keys (`beta_key`, description, email, max_uses, uses, is_active) "
-                        "VALUES (?, ?, ?, ?, 0, TRUE) "
+        // Convert any pre-existing beta_keys table to utf8mb4.
+        session->sql("ALTER TABLE " + dbSchema + ".beta_keys CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci").execute();
+
+        // Sanitize all string inputs before storing — prevents dirty UTF-8 from
+        // ever entering the database and later crashing nlohmann::json::dump().
+        session->sql("INSERT INTO " + dbSchema + ".beta_keys (`beta_key`, description, email, expires_at, max_uses, uses, is_active) "
+                        "VALUES (?, ?, ?, ?, ?, 0, TRUE) "
                         "ON DUPLICATE KEY UPDATE description = VALUES(description), email = VALUES(email), "
-                        "max_uses = VALUES(max_uses), is_active = VALUES(is_active)")
-                    .bind(key)
-                    .bind(description)
-                    .bind(email)
+                        "expires_at = VALUES(expires_at), max_uses = VALUES(max_uses), is_active = VALUES(is_active)")
+                    .bind(to_valid_utf8(key))
+                    .bind(to_valid_utf8(description))
+                    .bind(to_valid_utf8(email))
+                    .bind(to_valid_utf8(expires_at))
                     .bind(max_uses)
                     .execute();
 
@@ -1259,20 +1358,28 @@ std::vector<Database::BetaKeyInfo> Database::getBetaKeys() {
         mysqlx::Row row;
         while ((row = result.fetchOne())) {
             BetaKeyInfo info;
-            info.id = std::to_string(row[0].get<int64_t>());
-            info.key = row[1].isNull() ? "" : row[1].get<std::string>();
-            info.description = row[2].isNull() ? "" : row[2].get<std::string>();
-            info.email = row[3].isNull() ? "" : row[3].get<std::string>();
-            info.max_uses = row[4].get<int32_t>();
-            info.uses = row[5].get<int32_t>();
-            info.is_active = row[6].get<bool>();
-            info.created_at = row[7].isNull() ? "" : row[7].get<std::string>();
-            info.used_at = row[8].isNull() ? "" : row[8].get<std::string>();
-            keys.push_back(info);
+            try {
+                info.id = std::to_string(row[0].get<int64_t>());
+                info.key = row[1].isNull() ? "" : to_valid_utf8(row[1].get<std::string>());
+                info.description = row[2].isNull() ? "" : to_valid_utf8(row[2].get<std::string>());
+                info.email = row[3].isNull() ? "" : to_valid_utf8(row[3].get<std::string>());
+                info.max_uses = row[4].get<int32_t>();
+                info.uses = row[5].get<int32_t>();
+                info.is_active = row[6].get<bool>();
+                info.created_at = row[7].isNull() ? "" : to_valid_utf8(row[7].get<std::string>());
+                info.used_at = row[8].isNull() ? "" : to_valid_utf8(row[8].get<std::string>());
+                keys.push_back(info);
+            } catch (const std::exception& ex) {
+                // One dirty row must never break the entire list — skip it and
+                // continue with the next row so the UI always gets a clean array.
+                std::cerr << "Warning: skipping dirty beta key row: " << ex.what() << std::endl;
+                continue;
+            }
         };
     } catch (const std::exception& ex) {
         std::cerr << "Error getting beta keys: " << ex.what() << std::endl;
-        throw;
+        // Return whatever we have (possibly empty) — never throw from the list
+        // endpoint so the desktop GUI table always renders.
     };
 #else
     // Stub implementation - return empty list
@@ -1285,9 +1392,17 @@ bool Database::validateBetaKey(const std::string& key) {
     ensureConnection();
 #ifdef USE_MYSQL
     try {
+        // Sanitize the key before comparison to handle UTF-8/BOM issues from client input
+        std::string sanitizedKey = to_valid_utf8(key);
+        // Trim whitespace that might come from copy-paste or file reading
+        sanitizedKey.erase(0, sanitizedKey.find_first_not_of(" \t\n\r"));
+        sanitizedKey.erase(sanitizedKey.find_last_not_of(" \t\n\r") + 1);
+
         auto result = session->sql("SELECT COUNT(*) FROM " + dbSchema + ".beta_keys "
-                                    "WHERE `beta_key` = ? AND is_active = TRUE AND used_at IS NULL")
-                        .bind(key)
+                                    "WHERE `beta_key` = ? AND is_active = TRUE AND used_at IS NULL "
+                                    "AND (expires_at IS NULL OR expires_at > NOW()) "
+                                    "AND uses < max_uses")
+                        .bind(sanitizedKey)
                         .execute();
 
         auto row = result.fetchOne();
@@ -1301,8 +1416,11 @@ bool Database::validateBetaKey(const std::string& key) {
     };
 #else
     // Stub implementation - accept any non-empty key
-    std::cout << "Database stub: validateBetaKey('" << key.substr(0, 8) << "...') -> " << (!key.empty()) << std::endl;
-    return !key.empty();
+    std::string sanitizedKey = to_valid_utf8(key);
+    sanitizedKey.erase(0, sanitizedKey.find_first_not_of(" \t\n\r"));
+    sanitizedKey.erase(sanitizedKey.find_last_not_of(" \t\n\r") + 1);
+    std::cout << "Database stub: validateBetaKey('" << sanitizedKey.substr(0, 8) << "...') -> " << (!sanitizedKey.empty()) << std::endl;
+    return !sanitizedKey.empty();
 #endif
 };
 
@@ -1310,11 +1428,16 @@ bool Database::useBetaKey(const std::string& key, const std::string& userId) {
     ensureConnection();
 #ifdef USE_MYSQL
     try {
+        // Sanitize the key before comparison to handle UTF-8/BOM issues from client input
+        std::string sanitizedKey = to_valid_utf8(key);
+        sanitizedKey.erase(0, sanitizedKey.find_first_not_of(" \t\n\r"));
+        sanitizedKey.erase(sanitizedKey.find_last_not_of(" \t\n\r") + 1);
+
         auto result = session->sql("UPDATE " + dbSchema + ".beta_keys "
                                     "SET used_at = CURRENT_TIMESTAMP, is_active = FALSE "
                                     "WHERE `beta_key` = ? AND used_at IS NULL AND is_active = TRUE")
-                    .bind(key)
-                    .execute();
+                        .bind(sanitizedKey)
+                        .execute();
 
         return result.getAffectedItemsCount() > 0;
     } catch (const std::exception& ex) {
@@ -1323,8 +1446,11 @@ bool Database::useBetaKey(const std::string& key, const std::string& userId) {
     };
 #else
     // Stub implementation
-    std::cout << "Database stub: useBetaKey('" << key.substr(0, 8) << "...', userId=" << userId << ")" << std::endl;
-    return !key.empty() && !userId.empty();
+    std::string sanitizedKey = to_valid_utf8(key);
+    sanitizedKey.erase(0, sanitizedKey.find_first_not_of(" \t\n\r"));
+    sanitizedKey.erase(sanitizedKey.find_last_not_of(" \t\n\r") + 1);
+    std::cout << "Database stub: useBetaKey('" << sanitizedKey.substr(0, 8) << "...', userId=" << userId << ")" << std::endl;
+    return !sanitizedKey.empty() && !userId.empty();
 #endif
 };
 
@@ -1332,19 +1458,76 @@ void Database::deactivateBetaKey(const std::string& key) {
     ensureConnection();
 #ifdef USE_MYSQL
     try {
+        // Sanitize the key before comparison to handle UTF-8/BOM issues from client input
+        std::string sanitizedKey = to_valid_utf8(key);
+        sanitizedKey.erase(0, sanitizedKey.find_first_not_of(" \t\n\r"));
+        sanitizedKey.erase(sanitizedKey.find_last_not_of(" \t\n\r") + 1);
+
         session->sql("UPDATE " + dbSchema + ".beta_keys "
                         "SET is_active = FALSE WHERE `beta_key` = ?")
-                    .bind(key)
+                    .bind(sanitizedKey)
                     .execute();
 
-        std::cout << "Deactivated beta key: " << key.substr(0, 8) << "..." << std::endl;
+        std::cout << "Deactivated beta key: " << sanitizedKey.substr(0, 8) << "..." << std::endl;
     } catch (const std::exception& ex) {
         std::cerr << "Error deactivating beta key: " << ex.what() << std::endl;
         throw;
     };
 #else
     // Stub implementation
-    std::cout << "Database stub: deactivateBetaKey('" << key.substr(0, 8) << "...')" << std::endl;
+    std::string sanitizedKey = to_valid_utf8(key);
+    sanitizedKey.erase(0, sanitizedKey.find_first_not_of(" \t\n\r"));
+    sanitizedKey.erase(sanitizedKey.find_last_not_of(" \t\n\r") + 1);
+    std::cout << "Database stub: deactivateBetaKey('" << sanitizedKey.substr(0, 8) << "...')" << std::endl;
+#endif
+};
+
+std::string Database::getBetaKeyStatus(const std::string& key) {
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        // Sanitize the key before comparison to handle UTF-8/BOM issues from client input
+        std::string sanitizedKey = to_valid_utf8(key);
+        sanitizedKey.erase(0, sanitizedKey.find_first_not_of(" \t\n\r"));
+        sanitizedKey.erase(sanitizedKey.find_last_not_of(" \t\n\r") + 1);
+
+        auto result = session->sql("SELECT is_active, used_at, expires_at, uses, max_uses FROM " + dbSchema + ".beta_keys WHERE `beta_key` = ?")
+                        .bind(sanitizedKey)
+                        .execute();
+        auto row = result.fetchOne();
+        if (row) {
+            bool isActive = row[0].get<bool>();
+            bool isUsed = !row[1].isNull();
+            // Get current timestamp for expiration check
+            auto now = std::chrono::system_clock::now();
+            auto time_t = std::chrono::system_clock::to_time_t(now);
+            std::stringstream ss;
+            ss << std::put_time(std::gmtime(&time_t), "%Y-%m-%d %H:%M:%S");
+            std::string currentTimestamp = ss.str();
+
+            bool isExpired = !row[2].isNull() && row[2].get<std::string>() < currentTimestamp;
+            int uses = row[3].get<int>();
+            int maxUses = row[4].get<int>();
+            
+            if (!isActive) return "key_revoked";
+            else if (isUsed) return "key_already_used";
+            else if (isExpired) return "key_expired";
+            else if (uses >= maxUses && maxUses > 0) return "key_max_uses_exceeded";
+            else return "valid";
+        } else {
+            return "key_not_found";
+        }
+    } catch (const std::exception& ex) {
+        std::cerr << "Error getting beta key status: " << ex.what() << std::endl;
+        return "key_invalid";
+    };
+#else
+    // Stub implementation
+    std::string sanitizedKey = to_valid_utf8(key);
+    sanitizedKey.erase(0, sanitizedKey.find_first_not_of(" \t\n\r"));
+    sanitizedKey.erase(sanitizedKey.find_last_not_of(" \t\n\r") + 1);
+    std::cout << "Database stub: getBetaKeyStatus('" << sanitizedKey.substr(0, 8) << "...')" << std::endl;
+    return !sanitizedKey.empty() ? "valid" : "key_invalid";
 #endif
 };
 
@@ -1678,6 +1861,7 @@ void Database::reconnect() {
         );
         tempSettings.set(mysqlx::SessionOption::SSL_MODE, mysqlSslMode);
         mysqlx::Session tempSession(tempSettings);
+        tempSession.sql("SET NAMES utf8mb4").execute();
         tempSession.sql("CREATE DATABASE IF NOT EXISTS " + dbSchema).execute();
         tempSession.close();
 
@@ -1691,6 +1875,7 @@ void Database::reconnect() {
         );
         mainSettings.set(mysqlx::SessionOption::SSL_MODE, mysqlSslMode);
         session = std::make_unique<mysqlx::Session>(mainSettings);
+        session->sql("SET NAMES utf8mb4").execute();
         std::cout << "Database reconnection successful to " << dbHost << ":" << dbPort << "/" << dbSchema << std::endl;
     } catch (const std::exception& ex) {
         std::cerr << "Database reconnection failed: " << ex.what() << std::endl;
@@ -1706,6 +1891,647 @@ void Database::ensureConnection() {
     if (!isConnectionHealthy()) {
         reconnect();
     };
+};
+
+// ===================================================================
+// PHASE 1: Creator Identity Methods
+// ===================================================================
+void Database::saveCreatorIdentity(const CreatorIdentity& identity) {
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        // Upsert - there should only be one active creator identity
+        session->sql("INSERT INTO " + dbSchema + ".creator_identity "
+                     "(full_name, role, project, website, github, description, updated_by) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                     "ON DUPLICATE KEY UPDATE "
+                     "full_name = VALUES(full_name), "
+                     "role = VALUES(role), "
+                     "project = VALUES(project), "
+                     "website = VALUES(website), "
+                     "github = VALUES(github), "
+                     "description = VALUES(description), "
+                     "updated_by = VALUES(updated_by), "
+                     "updated_at = CURRENT_TIMESTAMP")
+                .bind(identity.full_name)
+                .bind(identity.role)
+                .bind(identity.project)
+                .bind(identity.website)
+                .bind(identity.github)
+                .bind(identity.description)
+                .bind(identity.updated_by)
+                .execute();
+        std::cout << "Saved creator identity: " << identity.full_name << std::endl;
+    } catch (const std::exception& ex) {
+        std::cerr << "Error saving creator identity: " << ex.what() << std::endl;
+        throw;
+    };
+#else
+    std::cout << "Database stub: saveCreatorIdentity(" << identity.full_name << ")" << std::endl;
+#endif
+};
+
+Database::CreatorIdentity Database::getCreatorIdentity() {
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        CreatorIdentity identity{};
+        auto result = session->sql("SELECT id, full_name, role, project, website, github, description, "
+                                   "updated_by, created_at, updated_at "
+                                   "FROM " + dbSchema + ".creator_identity ORDER BY id DESC LIMIT 1")
+                       .execute();
+        auto row = result.fetchOne();
+        if (row) {
+            identity.id = row[0].get<int>();
+            identity.full_name = row[1].get<std::string>();
+            identity.role = row[2].get<std::string>();
+            identity.project = row[3].get<std::string>();
+            identity.website = row[4].get<std::string>();
+            identity.github = row[5].get<std::string>();
+            identity.description = row[6].get<std::string>();
+            identity.updated_by = row[7].get<std::string>();
+            identity.created_at = row[8].get<std::string>();
+            identity.updated_at = row[9].get<std::string>();
+        }
+        return identity;
+    } catch (const std::exception& ex) {
+        std::cerr << "Error getting creator identity: " << ex.what() << std::endl;
+        throw;
+    };
+#else
+    CreatorIdentity identity{};
+    identity.full_name = "Carlon van Spijker";
+    identity.role = "Creator and founder";
+    identity.project = "CoreAI3D";
+    identity.website = "https://coreai3d.nl";
+    identity.github = "https://github.com/g0dpwn3r/CoreAI3D";
+    identity.description = "Carlon van Spijker is the creator, founder and primary owner of CoreAI3D.";
+    return identity;
+#endif
+};
+
+Database::CreatorIdentity Database::getCreatorIdentityOrDefault(const CreatorIdentity& defaults) {
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        CreatorIdentity identity = getCreatorIdentity();
+        if (identity.id == 0) {
+            return defaults;
+        }
+        return identity;
+    } catch (const std::exception& ex) {
+        std::cerr << "Error getting creator identity, using defaults: " << ex.what() << std::endl;
+        return defaults;
+    };
+#else
+    return defaults;
+#endif
+};
+
+// ===================================================================
+// PHASE 2: User Memory Methods
+// ===================================================================
+long long Database::saveUserMemory(const UserMemory& memory) {
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        if (memory.id > 0) {
+            // Update existing
+            session->sql("UPDATE " + dbSchema + ".user_memories SET "
+                         "category = ?, key_name = ?, content = ?, embedding = ?, metadata = ?, "
+                         "source_conversation_id = ?, confidence = ?, verified = ?, is_active = ?, "
+                         "updated_at = CURRENT_TIMESTAMP "
+                         "WHERE id = ? AND user_id = ?")
+                    .bind(memory.category)
+                    .bind(memory.key_name)
+                    .bind(memory.content)
+                    .bind(memory.embedding.dump())
+                    .bind(memory.metadata)
+                    .bind(memory.source_conversation_id)
+                    .bind(memory.confidence)
+                    .bind(memory.verified)
+                    .bind(memory.is_active)
+                    .bind(memory.id)
+                    .bind(memory.user_id)
+                    .execute();
+            return memory.id;
+        } else {
+            // Insert new
+            auto result = session->sql("INSERT INTO " + dbSchema + ".user_memories "
+                         "(user_id, category, key_name, content, embedding, metadata, "
+                         "source_conversation_id, confidence, verified, is_active) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                    .bind(memory.user_id)
+                    .bind(memory.category)
+                    .bind(memory.key_name)
+                    .bind(memory.content)
+                    .bind(memory.embedding.dump())
+                    .bind(memory.metadata)
+                    .bind(memory.source_conversation_id)
+                    .bind(memory.confidence)
+                    .bind(memory.verified)
+                    .bind(memory.is_active)
+                    .execute();
+            auto id = result.getAutoIncrementValue();
+            return static_cast<long long>(id);
+        }
+    } catch (const std::exception& ex) {
+        std::cerr << "Error saving user memory: " << ex.what() << std::endl;
+        throw;
+    };
+#else
+    std::cout << "Database stub: saveUserMemory(" << memory.user_id << ")" << std::endl;
+    return 1;
+#endif
+};
+
+std::vector<Database::UserMemory> Database::getUserMemories(const std::string& userId, const std::string& category, int limit) {
+    std::vector<UserMemory> memories;
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        std::string query = "SELECT id, user_id, category, key_name, content, embedding, metadata, "
+                           "source_conversation_id, confidence, verified, is_active, created_at, updated_at "
+                           "FROM " + dbSchema + ".user_memories "
+                           "WHERE user_id = ? AND is_active = 1";
+        if (!category.empty()) {
+            query += " AND category = ?";
+        }
+        query += " ORDER BY created_at DESC LIMIT ?";
+        
+        auto stmt = session->sql(query).bind(userId);
+        if (!category.empty()) {
+            stmt.bind(category);
+        }
+        stmt.bind(limit);
+        
+        auto result = stmt.execute();
+        for (auto row : result) {
+            UserMemory mem;
+            mem.id = row[0].get<int64_t>();
+            mem.user_id = row[1].get<std::string>();
+            mem.category = row[2].get<std::string>();
+            mem.key_name = row[3].get<std::string>();
+            mem.content = row[4].get<std::string>();
+            try { mem.embedding = nlohmann::json::parse(row[5].get<std::string>()); } catch (...) { mem.embedding = nlohmann::json::array(); }
+            mem.metadata = row[6].get<std::string>();
+            mem.source_conversation_id = row[7].get<int64_t>();
+            mem.confidence = row[8].get<float>();
+            mem.verified = row[9].get<int>();
+            mem.is_active = row[10].get<int>();
+            mem.created_at = row[11].get<std::string>();
+            mem.updated_at = row[12].get<std::string>();
+            memories.push_back(mem);
+        }
+    } catch (const std::exception& ex) {
+        std::cerr << "Error getting user memories: " << ex.what() << std::endl;
+    };
+#else
+    // Stub
+#endif
+    return memories;
+};
+
+std::vector<Database::UserMemory> Database::searchUserMemories(const std::string& userId, const std::string& query, int limit) {
+    // For semantic search, we'd use embeddings. For now, simple text search.
+    std::vector<UserMemory> memories;
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        auto result = session->sql("SELECT id, user_id, category, key_name, content, embedding, metadata, "
+                                   "source_conversation_id, confidence, verified, is_active, created_at, updated_at "
+                                   "FROM " + dbSchema + ".user_memories "
+                                   "WHERE user_id = ? AND is_active = 1 AND "
+                                   "(content LIKE ? OR key_name LIKE ?) "
+                                   "ORDER BY created_at DESC LIMIT ?")
+                       .bind(userId)
+                       .bind("%" + query + "%")
+                       .bind("%" + query + "%")
+                       .bind(limit)
+                       .execute();
+        for (auto row : result) {
+            UserMemory mem;
+            mem.id = row[0].get<int64_t>();
+            mem.user_id = row[1].get<std::string>();
+            mem.category = row[2].get<std::string>();
+            mem.key_name = row[3].get<std::string>();
+            mem.content = row[4].get<std::string>();
+            try { mem.embedding = nlohmann::json::parse(row[5].get<std::string>()); } catch (...) { mem.embedding = nlohmann::json::array(); }
+            mem.metadata = row[6].get<std::string>();
+            mem.source_conversation_id = row[7].get<int64_t>();
+            mem.confidence = row[8].get<float>();
+            mem.verified = row[9].get<int>();
+            mem.is_active = row[10].get<int>();
+            mem.created_at = row[11].get<std::string>();
+            mem.updated_at = row[12].get<std::string>();
+            memories.push_back(mem);
+        }
+    } catch (const std::exception& ex) {
+        std::cerr << "Error searching user memories: " << ex.what() << std::endl;
+    };
+#else
+    // Stub
+#endif
+    return memories;
+};
+
+Database::UserMemory Database::getUserMemory(long long id, const std::string& userId) {
+    UserMemory mem{};
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        auto result = session->sql("SELECT id, user_id, category, key_name, content, embedding, metadata, "
+                                   "source_conversation_id, confidence, verified, is_active, created_at, updated_at "
+                                   "FROM " + dbSchema + ".user_memories "
+                                   "WHERE id = ? AND user_id = ?")
+                       .bind(id)
+                       .bind(userId)
+                       .execute();
+        auto row = result.fetchOne();
+        if (row) {
+            mem.id = row[0].get<int64_t>();
+            mem.user_id = row[1].get<std::string>();
+            mem.category = row[2].get<std::string>();
+            mem.key_name = row[3].get<std::string>();
+            mem.content = row[4].get<std::string>();
+            try { mem.embedding = nlohmann::json::parse(row[5].get<std::string>()); } catch (...) { mem.embedding = nlohmann::json::array(); }
+            mem.metadata = row[6].get<std::string>();
+            mem.source_conversation_id = row[7].get<int64_t>();
+            mem.confidence = row[8].get<float>();
+            mem.verified = row[9].get<int>();
+            mem.is_active = row[10].get<int>();
+            mem.created_at = row[11].get<std::string>();
+            mem.updated_at = row[12].get<std::string>();
+        }
+    } catch (const std::exception& ex) {
+        std::cerr << "Error getting user memory: " << ex.what() << std::endl;
+    };
+#endif
+    return mem;
+};
+
+bool Database::deactivateUserMemory(long long id, const std::string& userId) {
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        auto result = session->sql("UPDATE " + dbSchema + ".user_memories SET is_active = 0, updated_at = CURRENT_TIMESTAMP "
+                                   "WHERE id = ? AND user_id = ?")
+                       .bind(id)
+                       .bind(userId)
+                       .execute();
+        return result.getAffectedItemsCount() > 0;
+    } catch (const std::exception& ex) {
+        std::cerr << "Error deactivating user memory: " << ex.what() << std::endl;
+        return false;
+    };
+#endif
+    return false;
+};
+
+bool Database::deleteUserMemory(long long id, const std::string& userId) {
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        auto result = session->sql("DELETE FROM " + dbSchema + ".user_memories WHERE id = ? AND user_id = ?")
+                       .bind(id)
+                       .bind(userId)
+                       .execute();
+        return result.getAffectedItemsCount() > 0;
+    } catch (const std::exception& ex) {
+        std::cerr << "Error deleting user memory: " << ex.what() << std::endl;
+        return false;
+    };
+#endif
+    return false;
+};
+
+int Database::countUserMemories(const std::string& userId) {
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        auto result = session->sql("SELECT COUNT(*) FROM " + dbSchema + ".user_memories WHERE user_id = ? AND is_active = 1")
+                       .bind(userId)
+                       .execute();
+        auto row = result.fetchOne();
+        if (row) return row[0].get<int>();
+    } catch (const std::exception& ex) {
+        std::cerr << "Error counting user memories: " << ex.what() << std::endl;
+    };
+#endif
+    return 0;
+};
+
+// ===================================================================
+// PHASE 4: Knowledge Base Methods
+// ===================================================================
+long long Database::saveKnowledgeEntry(const KnowledgeEntry& entry) {
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        if (entry.id > 0) {
+            session->sql("UPDATE " + dbSchema + ".knowledge_base SET "
+                         "topic = ?, content = ?, source_url = ?, source_type = ?, verified = ?, "
+                         "retrieval_count = ?, last_verified_at = ?, embedding = ?, metadata = ?, "
+                         "updated_at = CURRENT_TIMESTAMP "
+                         "WHERE id = ?")
+                    .bind(entry.topic)
+                    .bind(entry.content)
+                    .bind(entry.source_url)
+                    .bind(entry.source_type)
+                    .bind(entry.verified)
+                    .bind(entry.retrieval_count)
+                    .bind(entry.last_verified_at)
+                    .bind(entry.embedding.dump())
+                    .bind(entry.metadata)
+                    .bind(entry.id)
+                    .execute();
+            return entry.id;
+        } else {
+            auto result = session->sql("INSERT INTO " + dbSchema + ".knowledge_base "
+                         "(topic, content, source_url, source_type, verified, retrieval_count, "
+                         "last_verified_at, embedding, metadata) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                    .bind(entry.topic)
+                    .bind(entry.content)
+                    .bind(entry.source_url)
+                    .bind(entry.source_type)
+                    .bind(entry.verified)
+                    .bind(entry.retrieval_count)
+                    .bind(entry.last_verified_at)
+                    .bind(entry.embedding.dump())
+                    .bind(entry.metadata)
+                    .execute();
+            return static_cast<long long>(result.getAutoIncrementValue());
+        }
+    } catch (const std::exception& ex) {
+        std::cerr << "Error saving knowledge entry: " << ex.what() << std::endl;
+        throw;
+    };
+#else
+    return 1;
+#endif
+};
+
+std::vector<Database::KnowledgeEntry> Database::searchKnowledge(const std::string& query, int limit) {
+    std::vector<KnowledgeEntry> entries;
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        auto result = session->sql("SELECT id, topic, content, source_url, source_type, verified, "
+                                   "retrieval_count, last_verified_at, embedding, metadata, created_at, updated_at "
+                                   "FROM " + dbSchema + ".knowledge_base "
+                                   "WHERE verified = 1 AND (topic LIKE ? OR content LIKE ?) "
+                                   "ORDER BY retrieval_count DESC, created_at DESC LIMIT ?")
+                       .bind("%" + query + "%")
+                       .bind("%" + query + "%")
+                       .bind(limit)
+                       .execute();
+        for (auto row : result) {
+            KnowledgeEntry e;
+            e.id = row[0].get<int64_t>();
+            e.topic = row[1].get<std::string>();
+            e.content = row[2].get<std::string>();
+            e.source_url = row[3].get<std::string>();
+            e.source_type = row[4].get<std::string>();
+            e.verified = row[5].get<int>();
+            e.retrieval_count = row[6].get<int>();
+            e.last_verified_at = row[7].get<std::string>();
+            try { e.embedding = nlohmann::json::parse(row[8].get<std::string>()); } catch (...) { e.embedding = nlohmann::json::array(); }
+            e.metadata = row[9].get<std::string>();
+            e.created_at = row[10].get<std::string>();
+            e.updated_at = row[11].get<std::string>();
+            entries.push_back(e);
+        }
+    } catch (const std::exception& ex) {
+        std::cerr << "Error searching knowledge: " << ex.what() << std::endl;
+    };
+#endif
+    return entries;
+};
+
+std::vector<Database::KnowledgeEntry> Database::getKnowledgeByTopic(const std::string& topic, int limit) {
+    std::vector<KnowledgeEntry> entries;
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        auto result = session->sql("SELECT id, topic, content, source_url, source_type, verified, "
+                                   "retrieval_count, last_verified_at, embedding, metadata, created_at, updated_at "
+                                   "FROM " + dbSchema + ".knowledge_base "
+                                   "WHERE topic = ? AND verified = 1 "
+                                   "ORDER BY created_at DESC LIMIT ?")
+                       .bind(topic)
+                       .bind(limit)
+                       .execute();
+        for (auto row : result) {
+            KnowledgeEntry e;
+            e.id = row[0].get<int64_t>();
+            e.topic = row[1].get<std::string>();
+            e.content = row[2].get<std::string>();
+            e.source_url = row[3].get<std::string>();
+            e.source_type = row[4].get<std::string>();
+            e.verified = row[5].get<int>();
+            e.retrieval_count = row[6].get<int>();
+            e.last_verified_at = row[7].get<std::string>();
+            try { e.embedding = nlohmann::json::parse(row[8].get<std::string>()); } catch (...) { e.embedding = nlohmann::json::array(); }
+            e.metadata = row[9].get<std::string>();
+            e.created_at = row[10].get<std::string>();
+            e.updated_at = row[11].get<std::string>();
+            entries.push_back(e);
+        }
+    } catch (const std::exception& ex) {
+        std::cerr << "Error getting knowledge by topic: " << ex.what() << std::endl;
+    };
+#endif
+    return entries;
+};
+
+bool Database::verifyKnowledge(long long id) {
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        auto result = session->sql("UPDATE " + dbSchema + ".knowledge_base SET verified = 1, last_verified_at = CURRENT_TIMESTAMP "
+                                   "WHERE id = ?")
+                       .bind(id)
+                       .execute();
+        return result.getAffectedItemsCount() > 0;
+    } catch (const std::exception& ex) {
+        std::cerr << "Error verifying knowledge: " << ex.what() << std::endl;
+        return false;
+    };
+#endif
+    return false;
+};
+
+void Database::incrementKnowledgeRetrieval(long long id) {
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        session->sql("UPDATE " + dbSchema + ".knowledge_base SET retrieval_count = retrieval_count + 1 WHERE id = ?")
+               .bind(id)
+               .execute();
+    } catch (const std::exception& ex) {
+        std::cerr << "Error incrementing knowledge retrieval: " << ex.what() << std::endl;
+    };
+#endif
+};
+
+// ===================================================================
+// PHASE 8: Answer Feedback Methods
+// ===================================================================
+long long Database::saveAnswerFeedback(const AnswerFeedback& feedback) {
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        auto result = session->sql("INSERT INTO " + dbSchema + ".answer_feedback "
+                         "(user_id, conversation_id, message_id, rating, comment, answer_snapshot) "
+                         "VALUES (?, ?, ?, ?, ?, ?)")
+                    .bind(feedback.user_id)
+                    .bind(feedback.conversation_id)
+                    .bind(feedback.message_id)
+                    .bind(feedback.rating)
+                    .bind(feedback.comment)
+                    .bind(feedback.answer_snapshot)
+                    .execute();
+        return static_cast<long long>(result.getAutoIncrementValue());
+    } catch (const std::exception& ex) {
+        std::cerr << "Error saving answer feedback: " << ex.what() << std::endl;
+        throw;
+    };
+#else
+    return 1;
+#endif
+};
+
+std::vector<Database::AnswerFeedback> Database::getFeedbackForConversation(long long conversationId) {
+    std::vector<AnswerFeedback> feedbacks;
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        auto result = session->sql("SELECT id, user_id, conversation_id, message_id, rating, comment, answer_snapshot, created_at "
+                                   "FROM " + dbSchema + ".answer_feedback "
+                                   "WHERE conversation_id = ? ORDER BY created_at DESC")
+                       .bind(conversationId)
+                       .execute();
+        for (auto row : result) {
+            AnswerFeedback f;
+            f.id = row[0].get<int64_t>();
+            f.user_id = row[1].get<std::string>();
+            f.conversation_id = row[2].get<int64_t>();
+            f.message_id = row[3].get<int64_t>();
+            f.rating = row[4].get<std::string>();
+            f.comment = row[5].get<std::string>();
+            f.answer_snapshot = row[6].get<std::string>();
+            f.created_at = row[7].get<std::string>();
+            feedbacks.push_back(f);
+        }
+    } catch (const std::exception& ex) {
+        std::cerr << "Error getting feedback: " << ex.what() << std::endl;
+    };
+#endif
+    return feedbacks;
+};
+
+// ===================================================================
+// PHASE 7: Project Index Methods
+// ===================================================================
+void Database::upsertProjectIndex(const ProjectIndexEntry& entry) {
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        session->sql("INSERT INTO " + dbSchema + ".project_index "
+                     "(file_path, file_type, language, summary, symbols, dependencies, content_hash) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                     "ON DUPLICATE KEY UPDATE "
+                     "file_type = VALUES(file_type), "
+                     "language = VALUES(language), "
+                     "summary = VALUES(summary), "
+                     "symbols = VALUES(symbols), "
+                     "dependencies = VALUES(dependencies), "
+                     "last_indexed = CURRENT_TIMESTAMP, "
+                     "content_hash = VALUES(content_hash)")
+                .bind(entry.file_path)
+                .bind(entry.file_type)
+                .bind(entry.language)
+                .bind(entry.summary)
+                .bind(entry.symbols.dump())
+                .bind(entry.dependencies.dump())
+                .bind(entry.content_hash)
+                .execute();
+    } catch (const std::exception& ex) {
+        std::cerr << "Error upserting project index: " << ex.what() << std::endl;
+    };
+#endif
+};
+
+std::vector<Database::ProjectIndexEntry> Database::searchProjectIndex(const std::string& query, int limit) {
+    std::vector<ProjectIndexEntry> entries;
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        auto result = session->sql("SELECT id, file_path, file_type, language, summary, symbols, dependencies, last_indexed, content_hash "
+                                   "FROM " + dbSchema + ".project_index "
+                                   "WHERE file_path LIKE ? OR summary LIKE ? "
+                                   "ORDER BY last_indexed DESC LIMIT ?")
+                       .bind("%" + query + "%")
+                       .bind("%" + query + "%")
+                       .bind(limit)
+                       .execute();
+        for (auto row : result) {
+            ProjectIndexEntry e;
+            e.id = row[0].get<int64_t>();
+            e.file_path = row[1].get<std::string>();
+            e.file_type = row[2].get<std::string>();
+            e.language = row[3].get<std::string>();
+            e.summary = row[4].get<std::string>();
+            try { e.symbols = nlohmann::json::parse(row[5].get<std::string>()); } catch (...) { e.symbols = nlohmann::json::array(); }
+            try { e.dependencies = nlohmann::json::parse(row[6].get<std::string>()); } catch (...) { e.dependencies = nlohmann::json::array(); }
+            e.last_indexed = row[7].get<std::string>();
+            e.content_hash = row[8].get<std::string>();
+            entries.push_back(e);
+        }
+    } catch (const std::exception& ex) {
+        std::cerr << "Error searching project index: " << ex.what() << std::endl;
+    };
+#endif
+    return entries;
+};
+
+std::vector<Database::ProjectIndexEntry> Database::getProjectFiles(const std::string& language) {
+    std::vector<ProjectIndexEntry> entries;
+    ensureConnection();
+#ifdef USE_MYSQL
+    try {
+        std::string query = "SELECT id, file_path, file_type, language, summary, symbols, dependencies, last_indexed, content_hash "
+                           "FROM " + dbSchema + ".project_index";
+        if (!language.empty()) {
+            query += " WHERE language = ?";
+        }
+        query += " ORDER BY file_path";
+        
+        auto stmt = session->sql(query);
+        if (!language.empty()) {
+            stmt.bind(language);
+        }
+        
+        auto result = stmt.execute();
+        for (auto row : result) {
+            ProjectIndexEntry e;
+            e.id = row[0].get<int64_t>();
+            e.file_path = row[1].get<std::string>();
+            e.file_type = row[2].get<std::string>();
+            e.language = row[3].get<std::string>();
+            e.summary = row[4].get<std::string>();
+            try { e.symbols = nlohmann::json::parse(row[5].get<std::string>()); } catch (...) { e.symbols = nlohmann::json::array(); }
+            try { e.dependencies = nlohmann::json::parse(row[6].get<std::string>()); } catch (...) { e.dependencies = nlohmann::json::array(); }
+            e.last_indexed = row[7].get<std::string>();
+            e.content_hash = row[8].get<std::string>();
+            entries.push_back(e);
+        }
+    } catch (const std::exception& ex) {
+        std::cerr << "Error getting project files: " << ex.what() << std::endl;
+    };
+#endif
+    return entries;
 };
 
 // Destructor for proper cleanup

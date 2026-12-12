@@ -335,7 +335,7 @@ float CoreAI::swish_derivative(float x)
 
 float CoreAI::gelu(float x)
 {
-    // GELU approximation: x * Φ(x) where Φ(x) is the CDF of standard normal
+    // GELU approximation: x * ?(x) where ?(x) is the CDF of standard normal
     // Using tanh approximation for numerical stability
     float sqrt_2_over_pi = std::sqrt(2.0f / M_PI);
     float x_cubed = x * x * x;
@@ -435,7 +435,7 @@ float CoreAI::simpsons_rule(float a, float b, int n, std::function<float(float)>
 float CoreAI::integral_sigmoid(float x, const CalculusConfig& config)
 {
     // Integral of sigmoid from 0 to x using Simpson's rule
-    // ∫ sigmoid(t) dt from 0 to x
+    // ? sigmoid(t) dt from 0 to x
     auto sigmoid_func = [this](float t) { return sigmoid(t); };
 
     // Clamp x to reasonable range for numerical stability
@@ -457,7 +457,7 @@ float CoreAI::integral_sigmoid_derivative(float x, const CalculusConfig& config)
 float CoreAI::integral_relu(float x, const CalculusConfig& config)
 {
     // Integral of ReLU from 0 to x using Simpson's rule
-    // ∫ max(0, t) dt from 0 to x
+    // ? max(0, t) dt from 0 to x
     auto relu_func = [](float t) { return std::max(0.0f, t); };
 
     // Clamp x to reasonable range for numerical stability
@@ -479,7 +479,7 @@ float CoreAI::integral_relu_derivative(float x, const CalculusConfig& config)
 float CoreAI::integral_tanh(float x, const CalculusConfig& config)
 {
     // Integral of tanh from 0 to x using Simpson's rule
-    // ∫ tanh(t) dt from 0 to x
+    // ? tanh(t) dt from 0 to x
     auto tanh_func = [](float t) { return std::tanh(t); };
 
     // Clamp x to reasonable range for numerical stability
@@ -763,23 +763,54 @@ std::vector<std::vector<float>> CoreAI::forward(const std::vector<std::vector<fl
                          // Compute spatial features
                          last_distance = std::sqrt(x*x + y*y + z*z + this->epsilon);
 
-                         // Apply advanced 3D transformations
+                         // ============================================================
+                         // AI Algorytm.pdf transform functions (primary 3D feature transforms)
+                         // f(x) ~ (x^3 * y + z) / y^{3/5}
+                         // f(y) ~ (y^5 * z + x^n) / x^{3/5}
+                         // f(z) ~ (z^2 * x * y^n) / x^{3/5}
+                         // f(e) variants involving e^{±3/5} when enable_log_exp
+                         // ============================================================
                          float transformed = 0.0f;
                          int coord_type = k % 3;
+                         const float n_power = 1.0f; // power parameter from the algorithm (can be exposed as member)
+                         float algo_feature = 0.0f;
 
-                         // Original linear transforms
                          if (coord_type == 0) {
-                             transformed += x * weight_val;
+                             // f(x) ? (x³ y + z) / y^{3/5}
+                             float denom = std::pow(std::max(std::abs(y), this->epsilon), 0.6f); // 3/5 = 0.6
+                             algo_feature = (std::pow(x, 3.0f) * y + z) / denom;
                          } else if (coord_type == 1) {
-                             transformed += y * weight_val;
+                             // f(y) ? (y? z + x^n) / x^{3/5}
+                             float denom = std::pow(std::max(std::abs(x), this->epsilon), 0.6f);
+                             algo_feature = (std::pow(y, 5.0f) * z + std::pow(x, n_power)) / denom;
                          } else {
-                             transformed += z * weight_val;
+                             // f(z) ? (z² x y^n) / x^{3/5}
+                             float denom = std::pow(std::max(std::abs(x), this->epsilon), 0.6f);
+                             algo_feature = (std::pow(z, 2.0f) * x * std::pow(y, n_power)) / denom;
                          }
 
-                         // Distance weighting
+                         // f(e) terms from the algorithm (exponential variants)
+                         if (enable_log_exp) {
+                             if (coord_type == 0) {
+                                 // f(e) ? x^n / e^{3/5} = x^n * exp(-3/5)
+                                 algo_feature += log_exp_weight * (std::pow(x, n_power) * std::exp(-0.6f));
+                             } else if (coord_type == 1) {
+                                 // f(e) ? y^n / e^{3/5}
+                                 algo_feature += log_exp_weight * (std::pow(y, n_power) * std::exp(-0.6f));
+                             } else {
+                                 // f(e) ? (z^n * e^{3/5}) / x^{3/5}
+                                 float denom = std::pow(std::max(std::abs(x), this->epsilon), 0.6f);
+                                 algo_feature += log_exp_weight * (std::pow(z, n_power) * std::exp(0.6f) / denom);
+                             }
+                         }
+
+                         // Apply network weight to the algorithm feature (consistent with linear case)
+                         transformed = algo_feature * weight_val;
+
+                         // Distance weighting (kept for spatial context)
                          transformed += last_distance * 0.1f;
 
-                         // Polynomial transforms
+                         // Optional additional classic transforms (can be disabled; PDF is primary)
                          if (enable_polynomial) {
                              if (coord_type == 0) {
                                  transformed += polynomial_weight * (x*x + x*y + x*z);
@@ -790,7 +821,6 @@ std::vector<std::vector<float>> CoreAI::forward(const std::vector<std::vector<fl
                              }
                          }
 
-                         // Trigonometric transforms
                          if (enable_trigonometric) {
                              if (coord_type == 0) {
                                  transformed += trig_weight * std::sin(x);
@@ -802,18 +832,6 @@ std::vector<std::vector<float>> CoreAI::forward(const std::vector<std::vector<fl
                              }
                          }
 
-                         // Logarithmic/exponential transforms
-                         if (enable_log_exp) {
-                             if (coord_type == 0) {
-                                 transformed += log_exp_weight * std::log(1.0f + std::abs(x));
-                             } else if (coord_type == 1) {
-                                 transformed += log_exp_weight * std::exp(-last_distance);
-                             } else {
-                                 transformed += log_exp_weight * std::log(1.0f + std::abs(z));
-                             }
-                         }
-
-                         // Radial basis function
                          if (enable_rbf) {
                              float dx = x - rbf_center[0];
                              float dy = y - rbf_center[1];
@@ -822,7 +840,6 @@ std::vector<std::vector<float>> CoreAI::forward(const std::vector<std::vector<fl
                              transformed += rbf_weight * std::exp(-dist_sq / (rbf_sigma * rbf_sigma));
                          }
 
-                         // Angular features (spherical coordinates θ, φ)
                          if (enable_angular) {
                              float r = last_distance;
                              float theta = (r > this->epsilon) ? std::acos(std::max(-1.0f, std::min(1.0f, z / r))) : 0.0f;
@@ -831,7 +848,6 @@ std::vector<std::vector<float>> CoreAI::forward(const std::vector<std::vector<fl
                              transformed += angular_weight * phi;
                          }
 
-                         // Projection features (plane distances)
                          if (enable_projections) {
                              float proj_xy = std::sqrt(x*x + y*y + this->epsilon);
                              float proj_xz = std::sqrt(x*x + z*z + this->epsilon);
@@ -841,7 +857,6 @@ std::vector<std::vector<float>> CoreAI::forward(const std::vector<std::vector<fl
                              transformed += projections_weight * proj_yz;
                          }
 
-                         // Distance ratios
                          if (enable_ratios) {
                              float ratio_xy = (std::abs(y) > this->epsilon) ? x / y : 0.0f;
                              float ratio_yz = (std::abs(z) > this->epsilon) ? y / z : 0.0f;
@@ -1288,118 +1303,50 @@ void CoreAI::train(const std::vector<std::vector<float> >& inputs,
                          // Compute spatial features for consistency with forward pass
                          float distance = std::sqrt(x*x + y*y + z*z + this->epsilon);
 
-                         // Compute CORRECT derivative of the transform w.r.t weight
-                         // When complex transforms are disabled, use simple linear derivatives
+                         // ============================================================
+                         // AI Algorytm.pdf transform derivative w.r.t. network weight
+                         // Since transformed = algo_feature * weight_val + extras,
+                         // d(transformed)/d(weight_val) = algo_feature
+                         // (extras that do not depend on weight_val contribute 0)
+                         // ============================================================
                          int coord_type = k % 3;
+                         const float n_power = 1.0f;
+                         float algo_feature = 0.0f;
 
-if (!enable_transformations && !enable_polynomial && !enable_trigonometric &&
-                              !enable_log_exp && !enable_rbf && !enable_angular && !enable_projections && !enable_ratios) {
-                              // SIMPLE LINEAR CASE: When all complex transforms are disabled
-                              // d/dw(x*w) = x, d/dw(y*w) = y, d/dw(z*w) = z
-                              if (coord_type == 0) {
-                                  transform_derivative = x;
-                              } else if (coord_type == 1) {
-                                  transform_derivative = y;
-                              } else {
-                                  transform_derivative = z;
-                              }
-                              // No distance weighting for simple linear case
-} else {
-                              // COMPLEX TRANSFORMS ENABLED: Use full derivative calculations
-                              // Original linear transforms: d/dw(x*w) = x, d/dw(y*w) = y, d/dw(z*w) = z
-                              if (coord_type == 0) {
-                                  transform_derivative += x;
-                              } else if (coord_type == 1) {
-                                  transform_derivative += y;
-                              } else {
-                                  transform_derivative += z;
-                              }
+                         if (coord_type == 0) {
+                             // f(x) ? (x³ y + z) / y^{3/5}
+                             float denom = std::pow(std::max(std::abs(y), this->epsilon), 0.6f);
+                             algo_feature = (std::pow(x, 3.0f) * y + z) / denom;
+                         } else if (coord_type == 1) {
+                             // f(y) ? (y? z + x^n) / x^{3/5}
+                             float denom = std::pow(std::max(std::abs(x), this->epsilon), 0.6f);
+                             algo_feature = (std::pow(y, 5.0f) * z + std::pow(x, n_power)) / denom;
+                         } else {
+                             // f(z) ? (z² x y^n) / x^{3/5}
+                             float denom = std::pow(std::max(std::abs(x), this->epsilon), 0.6f);
+                             algo_feature = (std::pow(z, 2.0f) * x * std::pow(y, n_power)) / denom;
+                         }
 
-                              // Polynomial transforms: d/dw(polynomial_weight * (x*x + x*y + x*z)) etc.
-                              if (enable_polynomial) {
-                                 if (coord_type == 0) {
-                                     transform_derivative += polynomial_weight * (x*x + x*y + x*z);
-                                 } else if (coord_type == 1) {
-                                     transform_derivative += polynomial_weight * (y*y + x*y + y*z);
-                                 } else {
-                                     transform_derivative += polynomial_weight * (z*z + x*z + y*z);
-                                 }
-                             }
-
-                             // Trigonometric transforms: d/dw(trig_weight * sin(x)) = trig_weight * cos(x), etc.
-                             if (enable_trigonometric) {
-                                 if (coord_type == 0) {
-                                     transform_derivative += trig_weight * std::cos(x);
-                                 } else if (coord_type == 1) {
-                                     transform_derivative += trig_weight * std::cos(y);
-                                 } else {
-                                     float z_clamped = std::max(-std::acos(-1.0f)/2 + 0.01f, std::min(std::acos(-1.0f)/2 - 0.01f, z));
-                                     transform_derivative += trig_weight * (1.0f / std::cos(z_clamped)); // derivative of tan
-                                 }
-                             }
-
-                             // Logarithmic/exponential transforms
-                             if (enable_log_exp) {
-                                 if (coord_type == 0) {
-                                     transform_derivative += log_exp_weight * (1.0f / (1.0f + std::abs(x))); // derivative of log(1+|x|)
-                                 } else if (coord_type == 1) {
-                                     transform_derivative += log_exp_weight * (-distance); // derivative of exp(-distance)
-                                 } else {
-                                     transform_derivative += log_exp_weight * (1.0f / (1.0f + std::abs(z))); // derivative of log(1+|z|)
-                                 }
-                             }
-
-                             // Radial basis function: d/dw(rbf_weight * exp(-dist_sq/sigma^2))
-                             if (enable_rbf) {
-                                 float dx = x - rbf_center[0];
-                                 float dy = y - rbf_center[1];
-                                 float dz = z - rbf_center[2];
-                                 float dist_sq = dx*dx + dy*dy + dz*dz;
-                                 float rbf_derivative = rbf_weight * std::exp(-dist_sq / (rbf_sigma * rbf_sigma));
-                                 rbf_derivative *= (-2.0f / (rbf_sigma * rbf_sigma)); // derivative of exp(-dist_sq/sigma^2)
-
-                                 if (coord_type == 0) {
-                                     transform_derivative += rbf_derivative * dx;
-                                 } else if (coord_type == 1) {
-                                     transform_derivative += rbf_derivative * dy;
-                                 } else {
-                                     transform_derivative += rbf_derivative * dz;
-                                 }
-                             }
-
-                             // Angular features: d/dw(theta) and d/dw(phi)
-                             if (enable_angular) {
-                                 float r = distance;
-                                 if (r > this->epsilon) {
-                                     float theta = std::acos(std::max(-1.0f, std::min(1.0f, z / r)));
-                                     // derivative of theta w.r.t coordinates is complex, approximate with finite difference
-                                     transform_derivative += angular_weight * 0.1f; // simplified approximation
-                                 }
-                                 // phi derivative also complex, use approximation
-                                 transform_derivative += angular_weight * 0.1f;
-                             }
-
-                             // Projection features: derivatives are straightforward
-                             if (enable_projections) {
-                                 float proj_xy = std::sqrt(x*x + y*y + this->epsilon);
-                                 float proj_xz = std::sqrt(x*x + z*z + this->epsilon);
-                                 float proj_yz = std::sqrt(y*y + z*z + this->epsilon);
-
-                                 if (coord_type == 0) {
-                                     transform_derivative += projections_weight * (x / proj_xy + x / proj_xz);
-                                 } else if (coord_type == 1) {
-                                     transform_derivative += projections_weight * (y / proj_xy + y / proj_yz);
-                                 } else {
-                                     transform_derivative += projections_weight * (z / proj_xz + z / proj_yz);
-                                 }
-                             }
-
-                             // Distance ratios: derivatives are complex, use approximation
-                             if (enable_ratios) {
-                                 transform_derivative += ratios_weight * 0.1f; // simplified approximation
+                         // f(e) terms (same as forward)
+                         if (enable_log_exp) {
+                             if (coord_type == 0) {
+                                 algo_feature += log_exp_weight * (std::pow(x, n_power) * std::exp(-0.6f));
+                             } else if (coord_type == 1) {
+                                 algo_feature += log_exp_weight * (std::pow(y, n_power) * std::exp(-0.6f));
+                             } else {
+                                 float denom = std::pow(std::max(std::abs(x), this->epsilon), 0.6f);
+                                 algo_feature += log_exp_weight * (std::pow(z, n_power) * std::exp(0.6f) / denom);
                              }
                          }
-} else {
+
+                         // Primary derivative contribution from the algorithm feature
+                         transform_derivative = algo_feature;
+
+                         // Optional extras that were added independently of weight_val
+                         // still contribute 0 to d/d(weight_val). Distance term also independent.
+                         // If polynomial/trig/etc. were intended to be scaled by weight they would
+                         // need their own terms; here we keep them as additive (gradient 0 w.r.t w).
+                     } else {
                           // For non-3D data (sliding windows, standard regression),
                           // use the direct input value derivative
                           transform_derivative = batch_inputs[batch_sample][k];

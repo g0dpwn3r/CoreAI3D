@@ -78,15 +78,15 @@ export default function RegisterPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-core-bg px-4 py-12">
+    <div className="min-h-screen flex items-center justify-center bg-core-bg px-4 py-8 md:py-12">
       <div className="w-full max-w-md animate-slide-up">
-        <div className="flex items-center gap-2 mb-8">
+        <div className="flex items-center gap-2 mb-6 md:mb-8">
           <Link 
             href="/login" 
             onClick={(e) => { if (step === 'register') { e.preventDefault(); setStep('beta-key'); } }}
-            className="p-2 text-text-muted hover:text-text-primary hover:bg-core-cardHover rounded-lg transition-colors"
+            className="p-2 md:p-3 text-text-muted hover:text-text-primary hover:bg-core-cardHover rounded-lg transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center"
           >
-            <ArrowLeft className="w-5 h-5" />
+            <ArrowLeft className="w-5 h-5 md:w-6 md:h-6" />
           </Link>
           <Link href="/" className="flex items-center gap-2 ml-auto">
             <div className="w-10 h-10 bg-electric-blue rounded-xl flex items-center justify-center">
@@ -96,39 +96,39 @@ export default function RegisterPage() {
           </Link>
         </div>
 
-        <div className="text-center mb-8">
+        <div className="text-center mb-6 md:mb-8">
           {step === 'beta-key' && (
             <>
-              <div className="w-14 h-14 bg-electric-blue/10 rounded-full flex items-center justify-center mx-auto mb-4">
-                <Key className="w-7 h-7 text-electric-blue" />
+              <div className="w-12 h-12 md:w-14 md:h-14 bg-electric-blue/10 rounded-full flex items-center justify-center mx-auto mb-4">
+                <Key className="w-6 h-6 md:w-7 md:h-7 text-electric-blue" />
               </div>
-              <h1 className="text-3xl font-bold text-text-primary">Enter Beta Key</h1>
+              <h1 className="text-2xl md:text-3xl font-bold text-text-primary">Enter Beta Key</h1>
               <p className="text-text-muted mt-2">Beta keys are required for registration during the beta period</p>
             </>
           )}
           {step === 'register' && (
             <>
-              <div className="w-14 h-14 bg-green-500/10 rounded-full flex items-center justify-center mx-auto mb-4">
-                <CheckCircle className="w-7 h-7 text-green-400" />
+              <div className="w-12 h-12 md:w-14 md:h-14 bg-green-500/10 rounded-full flex items-center justify-center mx-auto mb-4">
+                <CheckCircle className="w-6 h-6 md:w-7 md:h-7 text-green-400" />
               </div>
-              <h1 className="text-3xl font-bold text-text-primary">Create Account</h1>
+              <h1 className="text-2xl md:text-3xl font-bold text-text-primary">Create Account</h1>
               <p className="text-text-muted mt-2">Your beta key is valid. Complete your registration.</p>
             </>
           )}
         </div>
 
-        <div className="bg-core-card border border-core-border rounded-xl p-8 space-y-6">
+        <div className="bg-core-card border border-core-border rounded-xl p-6 md:p-8 space-y-5 md:space-y-6">
           {error && (
-            <div className="flex items-center gap-2 p-3 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-sm">
-              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+            <div className="flex items-center gap-2 p-3 md:p-4 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-sm">
+              <AlertCircle className="w-4 h-4 md:w-5 md:h-5 flex-shrink-0" />
               {error}
             </div>
           )}
 
           {step === 'beta-key' && (
-            <form onSubmit={handleBetaKeySubmit} className="space-y-4">
+            <form onSubmit={handleBetaKeySubmit} className="space-y-4 md:space-y-5">
               <div>
-                <label htmlFor="beta-key" className="block text-sm font-medium text-text-secondary mb-2">
+                <label htmlFor="beta-key" className="block text-sm md:text-base font-medium text-text-secondary mb-2">
                   Beta Key <span className="text-electric-blue">*</span>
                 </label>
                 <div className="relative">
@@ -145,25 +145,27 @@ export default function RegisterPage() {
                     className={cn(
                       'input-base',
                       keyValid === 'valid' && 'border-green-500/50',
-                      keyValid === 'invalid' && 'border-red-500/50'
+                      keyValid === 'invalid' && 'border-red-500/50',
+                      'text-base' // Prevent zoom on iOS
                     )}
                     disabled={validatingKey || loading}
                     autoComplete="off"
                     autoFocus
                     required
+                    inputMode="text"
                   />
                   {validatingKey && (
-                    <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                    <div className="absolute right-3 md:right-4 top-1/2 -translate-y-1/2">
                       <Loader2 className="w-5 h-5 text-electric-blue animate-spin" />
                     </div>
                   )}
                   {keyValid === 'valid' && !validatingKey && (
-                    <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                    <div className="absolute right-3 md:right-4 top-1/2 -translate-y-1/2">
                       <CheckCircle className="w-5 h-5 text-green-400" />
                     </div>
                   )}
                   {keyValid === 'invalid' && !validatingKey && betaKey.length > 0 && (
-                    <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                    <div className="absolute right-3 md:right-4 top-1/2 -translate-y-1/2">
                       <AlertCircle className="w-5 h-5 text-red-400" />
                     </div>
                   )}
@@ -186,7 +188,7 @@ export default function RegisterPage() {
                 type="submit"
                 disabled={keyValid !== 'valid' || loading}
                 className={cn(
-                  'w-full py-3 px-4 rounded-lg font-medium transition-colors',
+                  'w-full py-3 md:py-4 px-4 rounded-lg font-medium transition-colors min-h-[48px] md:min-h-[52px]',
                   'focus:outline-none focus:ring-2 focus:ring-electric-blue focus:ring-offset-2 focus:ring-offset-core-bg',
                   keyValid === 'valid'
                     ? 'bg-electric-blue text-white hover:bg-electric-blue/90'
@@ -199,39 +201,40 @@ export default function RegisterPage() {
           )}
 
           {step === 'register' && (
-            <form onSubmit={handleRegister} className="space-y-4">
+            <form onSubmit={handleRegister} className="space-y-4 md:space-y-5">
               <div>
-                <label htmlFor="email" className="block text-sm font-medium text-text-secondary mb-2">
+                <label htmlFor="email" className="block text-sm md:text-base font-medium text-text-secondary mb-2">
                   Email
                 </label>
                 <div className="relative">
-                  <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-text-muted" />
+                  <Mail className="absolute left-3 md:left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-text-muted" />
                   <input
                     id="email"
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    className="input-base pl-10 bg-core-bgSecondary"
+                    className="input-base pl-10 md:pl-12 bg-core-bgSecondary text-base"
                     placeholder="you@example.com"
                     required
                     autoComplete="email"
                     disabled={loading}
+                    inputMode="email"
                   />
                 </div>
               </div>
 
               <div>
-                <label htmlFor="password" className="block text-sm font-medium text-text-secondary mb-2">
+                <label htmlFor="password" className="block text-sm md:text-base font-medium text-text-secondary mb-2">
                   Password
                 </label>
                 <div className="relative">
-                  <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-text-muted" />
+                  <Lock className="absolute left-3 md:left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-text-muted" />
                   <input
                     id="password"
                     type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="input-base pl-10 pr-12 bg-core-bgSecondary"
+                    className="input-base pl-10 md:pl-12 pr-12 md:pr-14 bg-core-bgSecondary text-base"
                     placeholder="••••••••"
                     required
                     autoComplete="new-password"
@@ -241,25 +244,26 @@ export default function RegisterPage() {
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary"
+                    className="absolute right-3 md:right-4 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary min-h-[44px] min-w-[44px] flex items-center justify-center"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
                   >
-                    {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                    {showPassword ? <EyeOff className="w-5 h-5 md:w-6 md:h-6" /> : <Eye className="w-5 h-5 md:w-6 md:h-6" />}
                   </button>
                 </div>
               </div>
 
               <div>
-                <label htmlFor="confirm-password" className="block text-sm font-medium text-text-secondary mb-2">
+                <label htmlFor="confirm-password" className="block text-sm md:text-base font-medium text-text-secondary mb-2">
                   Confirm Password
                 </label>
                 <div className="relative">
-                  <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-text-muted" />
+                  <Lock className="absolute left-3 md:left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-text-muted" />
                   <input
                     id="confirm-password"
                     type={showPassword ? 'text' : 'password'}
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
-                    className="input-base pl-10 bg-core-bgSecondary"
+                    className="input-base pl-10 md:pl-12 bg-core-bgSecondary text-base"
                     placeholder="••••••••"
                     required
                     autoComplete="new-password"
@@ -272,28 +276,28 @@ export default function RegisterPage() {
                 type="submit"
                 disabled={loading}
                 className={cn(
-                  'w-full py-3 px-4 rounded-lg font-medium transition-colors',
+                  'w-full py-3 md:py-4 px-4 rounded-lg font-medium transition-colors min-h-[48px] md:min-h-[52px]',
                   'focus:outline-none focus:ring-2 focus:ring-electric-blue focus:ring-offset-2 focus:ring-offset-core-bg',
                   loading
                     ? 'bg-core-cardHover text-text-muted cursor-not-allowed'
                     : 'bg-electric-blue text-white hover:bg-electric-blue/90'
                 )}
               >
-                {loading ? <Loader2 className="w-5 h-5 mx-auto animate-spin" /> : 'Create Account'}
+                {loading ? <Loader2 className="w-5 h-5 md:w-6 md:h-6 mx-auto animate-spin" /> : 'Create Account'}
               </button>
             </form>
           )}
 
-          <div className="bg-core-card/50 border border-core-border rounded-lg p-4 text-sm text-text-muted">
+          <div className="bg-core-card/50 border border-core-border rounded-lg p-4 text-sm md:text-base text-text-muted">
             <p className="flex items-center gap-2">
-              <Key className="w-4 h-4 text-electric-blue" />
+              <Key className="w-4 h-4 md:w-5 md:h-5 text-electric-blue" />
               <strong>Beta Key:</strong> {betaKey || 'Not entered'}
             </p>
             <p className="mt-2">Each beta key can only be used once. Keys are distributed by CoreAI3D administrators.</p>
           </div>
         </div>
 
-        <p className="text-center text-xs text-text-muted mt-6">
+        <p className="text-center text-xs md:text-sm text-text-muted mt-4 md:mt-6">
           By continuing, you agree to our{' '}
           <Link href="/terms" className="link-base">Terms of Service</Link>{' '}
           and{' '}

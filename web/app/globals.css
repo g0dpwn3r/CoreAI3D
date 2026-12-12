@@ -5,6 +5,10 @@
 @layer base {
   :root {
     --font-inter: 'Inter', system-ui, sans-serif;
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
   }
 
   * {
@@ -13,11 +17,14 @@
 
   html {
     @apply scroll-smooth;
+    -webkit-tap-highlight-color: transparent;
   }
 
   body {
     @apply bg-core-bg text-text-primary;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: none;
   }
 
   ::selection {
@@ -51,6 +58,23 @@
   button {
     @apply font-sans;
   }
+
+  /* Touch-friendly minimum target size (44x44px) */
+  button,
+  a,
+  [role="button"],
+  input[type="button"],
+  input[type="submit"],
+  input[type="reset"] {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  /* Scrollable containers for touch */
+  .scroll-touch {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
 }
 
 @layer components {
@@ -61,25 +85,28 @@
   .btn-primary {
     @apply px-4 py-2 bg-electric-blue text-white rounded-lg font-medium
            hover:bg-electric-blue/90 transition-colors
-           focus:outline-none focus:ring-2 focus:ring-electric-blue focus:ring-offset-2 focus:ring-offset-core-bg;
+           focus:outline-none focus:ring-2 focus:ring-electric-blue focus:ring-offset-2 focus:ring-offset-core-bg
+           min-h-[44px] min-w-[44px];
   }
 
   .btn-secondary {
     @apply px-4 py-2 bg-core-cardHover text-text-primary border border-core-border rounded-lg font-medium
            hover:bg-core-border transition-colors
-           focus:outline-none focus:ring-2 focus:ring-electric-blue focus:ring-offset-2 focus:ring-offset-core-bg;
+           focus:outline-none focus:ring-2 focus:ring-electric-blue focus:ring-offset-2 focus:ring-offset-core-bg
+           min-h-[44px] min-w-[44px];
   }
 
   .btn-ghost {
     @apply px-4 py-2 text-text-muted hover:text-text-primary hover:bg-core-cardHover rounded-lg font-medium
            transition-colors
-           focus:outline-none focus:ring-2 focus:ring-electric-blue focus:ring-offset-2 focus:ring-offset-core-bg;
+           focus:outline-none focus:ring-2 focus:ring-electric-blue focus:ring-offset-2 focus:ring-offset-core-bg
+           min-h-[44px] min-w-[44px];
   }
 
   .input-base {
     @apply w-full px-4 py-3 bg-core-card border border-core-border rounded-lg text-text-primary placeholder-text-muted
            focus:border-electric-blue focus:outline-none focus:ring-1 focus:ring-electric-blue
-           transition-colors;
+           transition-colors min-h-[44px];
   }
 
   .card-base {
@@ -89,6 +116,33 @@
   .link-base {
     @apply text-electric-blue hover:text-electric-blue/80 transition-colors underline-offset-2 hover:underline;
   }
+
+  /* Mobile bottom sheet / drawer */
+  .mobile-sheet {
+    @apply fixed bottom-0 left-0 right-0 max-h-[85vh] rounded-t-2xl bg-core-bgSecondary border-t border-core-border z-50;
+    box-shadow: 0 -10px 40px -10px rgba(0, 0, 0, 0.8);
+    transform: translateY(100%);
+    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    overflow-y: auto;
+  }
+
+  .mobile-sheet.open {
+    transform: translateY(0);
+  }
+
+  .mobile-sheet-overlay {
+    @apply fixed inset-0 bg-black/50 z-40 opacity-0 invisible transition-all duration-300;
+  }
+
+  .mobile-sheet-overlay.open {
+    @apply opacity-100 visible;
+  }
+
+  /* Safe area utilities */
+  .pt-safe { padding-top: var(--safe-top); }
+  .pb-safe { padding-bottom: var(--safe-bottom); }
+  .pl-safe { padding-left: var(--safe-left); }
+  .pr-safe { padding-right: var(--safe-right); }
 }
 
 @layer utilities {
@@ -137,5 +191,22 @@
 
   .markdown-body pre {
     overflow-x: auto;
+  }
+
+  /* Prevent text selection on touch except inputs */
+  @media (hover: none) and (pointer: coarse) {
+    *:not(input):not(textarea):not(select) {
+      user-select: none;
+      -webkit-user-select: none;
+    }
+  }
+
+  /* Reduce motion for accessibility */
+  @media (prefers-reduced-motion: reduce) {
+    * {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
   }
 }

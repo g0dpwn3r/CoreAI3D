@@ -52,6 +52,9 @@ services:
       DB_USER: ${MYSQL_USER:-root}
       DB_PASSWORD: ${MYSQL_PASSWORD:-pmAkRV4lAAKsOfdWCUxP}
       DB_SCHEMA: ${MYSQL_DATABASE:-CoreAI3D}
+      # FreeLLMAPI configuration for vision-capable models
+      FREELLM_API_URL: ${FREELLM_API_URL:-http://freellmapi:3001/v1}
+      FREELLM_API_KEY: ${FREELLM_API_KEY:-freellmapi-0170a75611e1c467b3c287fb34bd582f0cf2a15927e3a19b}
     ports:
       - "1906:8080" # API Server
       - "1907:8081" # WebSocket Server
@@ -60,7 +63,7 @@ services:
       # Mount the actual embedding file from your host's root folder into the container
       - ./wiki_giga_2024_300_MFT20_vectors_seed_2024_alpha_0.75_eta_0.05_combined.txt:/training_data/emb.txt:ro
     command:
-      - "/app/CoreAI3D"
+      - "/app/CoreAI3D/CoreAI3D"
       - "--api-port"
       - "8080"
       - "--enable-websocket"
@@ -191,28 +194,6 @@ services:
     networks:
       - skynet
 
-  centos-sandbox:
-    build:
-      context: .
-      dockerfile: docker/sandbox/Dockerfile.centos
-    container_name: centos_sandbox
-    stdin_open: true
-    tty: true
-    cap_add:
-      - SYS_ADMIN
-      - NET_ADMIN
-      - SYS_PTRACE
-    security_opt:
-      - seccomp:unconfined
-      - apparmor:unconfined
-    volumes:
-      - ./training_data:/training_data
-      - ./sandbox_workspace:/workspace
-    environment:
-      - SANDBOX_TYPE=centos
-    networks:
-      - skynet
-
   fedora-sandbox:
     build:
       context: .
@@ -287,7 +268,6 @@ services:
       - alpine-sandbox
       - debian-sandbox
       - arch-sandbox
-      - centos-sandbox
       - fedora-sandbox
       - opensuse-sandbox
       - windows-sandbox
@@ -300,6 +280,29 @@ services:
       - LOG_LEVEL=INFO
     command: ["python3", "/app/train_linux_operations.py"]
 
+  # God's Eye View (GEV) - 3D Globe Service
+  gev:
+    build:
+      context: ./docker/gev
+      dockerfile: Dockerfile
+    container_name: coreai3d_gev
+    networks:
+      - skynet
+    environment:
+      - NODE_ENV=production
+      - PORT=4173
+    ports:
+      - "4173:4173"
+    expose:
+      - "4173"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:4173/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
   web:
     build:
       context: ./web
@@ -310,6 +313,8 @@ services:
         condition: service_healthy
       coreai3d:
         condition: service_started
+      gev:
+        condition: service_healthy
     networks:
       - skynet
     environment:
@@ -317,11 +322,12 @@ services:
       - JWT_SECRET=${JWT_SECRET:-your-super-secret-jwt-key-change-in-production}
       - COREAI3D_API_URL=http://coreai3d:8080
       - DATABASE_URL=file:./data/coreai3d.db
-      - FREELLM_API_URL=${FREELLM_API_URL:-http://172.29.0.10:3001/v1}
+      - FREELLM_API_URL=${FREELLM_API_URL:-http://freellmapi:3001/v1}
       - FREELLM_API_KEY=${FREELLM_API_KEY:-freellmapi-0170a75611e1c467b3c287fb34bd582f0cf2a15927e3a19b}
       - FREELLM_DEFAULT_MODEL=${FREELLM_DEFAULT_MODEL:-auto:smart}
       - FREELLM_HUD_MODEL=${FREELLM_HUD_MODEL:-auto:smart}
       - NEXT_PUBLIC_FREELLM_MODELS=${NEXT_PUBLIC_FREELLM_MODELS:-true}
+      - NEXT_PUBLIC_GLOBE_URL=https://globe.coreai3d.nl
     ports:
       - "3000:3000"
     volumes:

@@ -1,0 +1,984 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>God's Eye View</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+    #canvas-container { width: 100%; height: 100%; position: relative; }
+    #loading { 
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      color: #fff; font-family: monospace; text-align: center; z-index: 10;
+    }
+    #loading .spinner { 
+      width: 40px; height: 40px; border: 3px solid #333; border-top-color: #00d4ff;
+      border-radius: 50%; margin: 0 auto 16px; animation: spin 1s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .error { color: #ff4444; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="canvas-container">
+    <div id="loading">
+      <div class="spinner"></div>
+      <div>Initializing God's Eye View...</div>
+    </div>
+    <canvas id="globe-canvas"></canvas>
+  </div>
+
+<!-- Three.js and dependencies from CDN -->
+  <script type="importmap" id="three-importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.187.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.187.0/examples/jsm/"
+    }
+  }
+  </script>
+  
+  <script type="module" id="gev-module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { GammaCorrectionShader } from 'three/addons/shaders/GammaCorrectionShader.js';
+import { ToneMappingShader } from 'three/addons/shaders/ToneMappingShader.js';
+
+    // ============ GLOBE APPLICATION ============
+    
+    // Configuration
+    const CONFIG = {
+      globeRadius: 1.5,
+      atmosphereRadius: 1.65,
+      rotationSpeed: 0.0001,
+      autoRotate: true,
+      cameraDistance: 4,
+      minDistance: 1.8,
+      maxDistance: 15,
+      locations: {
+        tokyo: { lat: 35.6762, lon: 139.6503, name: 'Tokyo' },
+        amsterdam: { lat: 52.3676, lon: 4.9041, name: 'Amsterdam' },
+        newyork: { lat: 40.7128, lon: -74.0060, name: 'New York' },
+        london: { lat: 51.5074, lon: -0.1278, name: 'London' },
+        sanfrancisco: { lat: 37.7749, lon: -122.4194, name: 'San Francisco' },
+        singapore: { lat: 1.3521, lon: 103.8198, name: 'Singapore' },
+        dubai: { lat: 25.2048, lon: 55.2708, name: 'Dubai' },
+        sydney: { lat: -33.8688, lon: 151.2093, name: 'Sydney' },
+      },
+      layers: {
+        flights: { enabled: false, color: 0x00d4ff, objects: [] },
+        thermal: { enabled: false, color: 0xff4400, objects: [] }
+      }
+    };
+
+    // Global state
+    let scene, camera, renderer, controls, composer, bloomPass;
+    let globeMesh, atmosphereMesh, cloudMesh;
+    let flightPaths = [];
+    let cockpitMode = false;
+    let thermalMode = false;
+    let animationId = null;
+    let bridgeOrigin = '*';
+    let isReady = false;
+
+    // DOM elements
+    const canvas = document.getElementById('globe-canvas');
+    const loadingEl = document.getElementById('loading');
+    const container = document.getElementById('canvas-container');
+
+    // ============ POSTMESSAGE BRIDGE ============
+    
+    function sendToParent(message) {
+      if (window.parent !== window) {
+        window.parent.postMessage(message, bridgeOrigin);
+      }
+    }
+
+    function sendReady() {
+      sendToParent({ type: 'gev:ready', event: 'gev:ready' });
+      isReady = true;
+    }
+
+    function sendEvent(event, payload = {}) {
+      sendToParent({ type: 'gev:event', event, payload });
+    }
+
+    function sendError(error) {
+      sendToParent({ type: 'gev:event', event: 'gev:error', payload: { error } });
+    }
+
+    function sendScreenshot(dataUrl) {
+      sendToParent({ type: 'gev:screenshot', payload: { dataUrl } });
+    }
+
+    function sendCameraState() {
+      if (!camera) return;
+      const pos = camera.position.clone();
+      const target = controls.target.clone();
+      sendToParent({ 
+        type: 'gev:camera_state', 
+        payload: { 
+          position: { x: pos.x, y: pos.y, z: pos.z },
+          target: { x: target.x, y: target.y, z: target.z },
+          distance: camera.position.distanceTo(new THREE.Vector3()),
+          cockpitMode,
+          thermalMode
+        }
+      });
+    }
+
+    // Handle incoming messages from parent
+    window.addEventListener('message', (event) => {
+      if (bridgeOrigin !== '*' && event.origin !== bridgeOrigin) return;
+      const data = event.data;
+      if (!data || !data.type || !data.type.startsWith('gev:')) return;
+
+      // Handle command responses
+      if (data.type === 'gev:command') {
+        handleCommand(data.command, data.args, data.id);
+      }
+    });
+
+    function handleCommand(command, args, id) {
+      try {
+        let result = { ok: true };
+        
+        switch (command) {
+          case 'fly_to':
+            result = flyToLocation(args.locationId, args.viewMode);
+            break;
+          case 'track_entity':
+            result = trackEntity(args.entityId, args.layer);
+            break;
+          case 'stop_tracking':
+            result = stopTracking();
+            break;
+          case 'set_layer':
+            result = setLayer(args.layerId, args.enabled);
+            break;
+          case 'enter_cockpit':
+            result = enterCockpit(args.targetLayer);
+            break;
+          case 'exit_cockpit':
+            result = exitCockpit();
+            break;
+          case 'apply_sensor_style':
+            result = applySensorStyle(args.style, args.stack);
+            break;
+          case 'run_director_scene':
+            result = runDirectorScene(args.action, args.sceneId);
+            break;
+          case 'share_link':
+            result = shareLink(args);
+            break;
+          case 'voice_command':
+            result = handleVoiceCommand(args.transcript, args.sessionId);
+            break;
+          case 'globe_command':
+            result = handleGlobeCommand(args.name, args.args);
+            break;
+          case 'subscribe':
+            result = subscribeEvents(args.events);
+            break;
+          case 'capture_screenshot':
+            result = captureScreenshot();
+            break;
+          default:
+            result = { ok: false, error: `Unknown command: ${command}` };
+        }
+        
+        // Send response if id provided
+        if (id) {
+          sendToParent({ type: 'gev:command', id, payload: result });
+        }
+      } catch (error) {
+        console.error('Command error:', error);
+        if (id) {
+          sendToParent({ type: 'gev:command', id, payload: { ok: false, error: error.message } });
+        }
+      }
+    }
+
+    // ============ COMMAND IMPLEMENTATIONS ============
+    
+    function flyToLocation(locationId, viewMode = 'close') {
+      const location = CONFIG.locations[locationId.toLowerCase()];
+      if (!location) {
+        return { ok: false, error: `Unknown location: ${locationId}` };
+      }
+      
+      const { lat, lon } = location;
+      const phi = (90 - lat) * Math.PI / 180;
+      const theta = (lon + 180) * Math.PI / 180;
+      
+      const distance = viewMode === 'close' ? 2.5 : viewMode === 'medium' ? 4 : 8;
+      const target = new THREE.Vector3(
+        CONFIG.globeRadius * Math.sin(phi) * Math.cos(theta),
+        CONFIG.globeRadius * Math.cos(phi),
+        CONFIG.globeRadius * Math.sin(phi) * Math.sin(theta)
+      );
+      
+      // Animate camera to target
+      animateCameraTo(target, distance, 2000);
+      
+      sendEvent('gev:view_context', { location: locationId, name: location.name });
+      return { ok: true, location: location.name };
+    }
+    
+    function animateCameraTo(target, distance, duration) {
+      const startPos = camera.position.clone();
+      const startTarget = controls.target.clone();
+      const endPos = target.clone().normalize().multiplyScalar(distance);
+      const startTime = performance.now();
+      
+      function animate(time) {
+        const elapsed = time - startTime;
+        const progress = Math.min(elapsed / duration, 1);
+        const eased = 1 - Math.pow(1 - progress, 3); // easeOutCubic
+        
+        camera.position.lerpVectors(startPos, endPos, eased);
+        controls.target.lerpVectors(startTarget, target, eased);
+        controls.update();
+        
+        if (progress < 1) {
+          requestAnimationFrame(animate);
+        } else {
+          sendCameraState();
+        }
+      }
+      
+      requestAnimationFrame(animate);
+    }
+    
+    function trackEntity(entityId, layer) {
+      // For demo, just log
+      return { ok: true, entityId, layer };
+    }
+    
+    function stopTracking() {
+      return { ok: true };
+    }
+    
+    function setLayer(layerId, enabled) {
+      if (layerId === 'flights') {
+        CONFIG.layers.flights.enabled = enabled;
+        flightPaths.forEach(path => path.visible = enabled);
+        sendEvent('gev:event', { type: 'layer_changed', layer: 'flights', enabled });
+        return { ok: true, layer: 'flights', enabled };
+      }
+      return { ok: false, error: `Unknown layer: ${layerId}` };
+    }
+    
+    function enterCockpit(targetLayer) {
+      cockpitMode = true;
+      controls.enableRotate = false;
+      controls.enablePan = false;
+      controls.enableZoom = true;
+      
+      // Move camera closer for cockpit view
+      const currentTarget = controls.target.clone();
+      animateCameraTo(currentTarget, 2.0, 1500);
+      
+      sendEvent('gev:event', { type: 'cockpit_entered', layer: targetLayer });
+      return { ok: true, mode: 'cockpit' };
+    }
+    
+    function exitCockpit() {
+      cockpitMode = false;
+      controls.enableRotate = true;
+      controls.enablePan = true;
+      controls.enableZoom = true;
+      
+      // Return to normal view
+      const currentTarget = controls.target.clone();
+      animateCameraTo(currentTarget, 4, 1500);
+      
+      sendEvent('gev:event', { type: 'cockpit_exited' });
+      return { ok: true, mode: 'normal' };
+    }
+    
+    function applySensorStyle(style, stack) {
+      if (style === 'thermal') {
+        thermalMode = !thermalMode;
+        if (thermalMode) {
+          globeMesh.material = createThermalMaterial();
+          atmosphereMesh.material = createThermalAtmosphereMaterial();
+        } else {
+          globeMesh.material = createGlobeMaterial();
+          atmosphereMesh.material = createAtmosphereMaterial();
+        }
+        sendEvent('gev:event', { type: 'sensor_style_changed', style: 'thermal', enabled: thermalMode });
+        return { ok: true, style: 'thermal', enabled: thermalMode };
+      }
+      return { ok: false, error: `Unknown sensor style: ${style}` };
+    }
+    
+    function runDirectorScene(action, sceneId) {
+      if (action === 'list') {
+        const scenes = Object.keys(CONFIG.locations).map(key => ({
+          id: key,
+          name: CONFIG.locations[key].name,
+          lat: CONFIG.locations[key].lat,
+          lon: CONFIG.locations[key].lon
+        }));
+        sendEvent('gev:director_list', { scenes });
+        return { ok: true, scenes };
+      } else if (action === 'play' && sceneId) {
+        return flyToLocation(sceneId);
+      }
+      return { ok: false, error: `Unknown director action: ${action}` };
+    }
+    
+    function shareLink(args) {
+      const url = window.location.href;
+      return { ok: true, url };
+    }
+    
+    function handleVoiceCommand(transcript, sessionId) {
+      const lower = transcript.toLowerCase();
+      let result = { ok: false, error: 'Command not recognized' };
+      
+      if (lower.includes('fly to') || lower.includes('go to')) {
+        for (const [id, loc] of Object.entries(CONFIG.locations)) {
+          if (lower.includes(loc.name.toLowerCase()) || lower.includes(id)) {
+            result = flyToLocation(id);
+            break;
+          }
+        }
+      } else if (lower.includes('cockpit')) {
+        if (lower.includes('exit') || lower.includes('leave')) {
+          result = exitCockpit();
+        } else {
+          result = enterCockpit('flights');
+        }
+      } else if (lower.includes('thermal')) {
+        result = applySensorStyle('thermal');
+      } else if (lower.includes('flight') && lower.includes('on')) {
+        result = setLayer('flights', true);
+      } else if (lower.includes('flight') && lower.includes('off')) {
+        result = setLayer('flights', false);
+      } else if (lower.includes('screenshot') || lower.includes('capture')) {
+        result = captureScreenshot();
+      } else if (lower.includes('director') || lower.includes('list')) {
+        result = runDirectorScene('list');
+      }
+      
+      sendEvent('gev:voice_event', { transcript, result });
+      return result;
+    }
+    
+    function handleGlobeCommand(name, args) {
+      return { ok: true, name, args };
+    }
+    
+    function subscribeEvents(events) {
+      return { ok: true, subscribed: events };
+    }
+    
+    function captureScreenshot() {
+      return new Promise((resolve) => {
+        // Render a frame
+        renderer.render(scene, camera);
+        
+        // Convert to data URL
+        const dataUrl = renderer.domElement.toDataURL('image/png');
+        sendScreenshot(dataUrl);
+        resolve({ ok: true, dataUrl });
+      });
+    }
+
+    // ============ THREE.JS GLOBE SETUP ============
+    
+    function init() {
+      try {
+        // Scene
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x000000);
+        
+        // Camera
+        camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+        camera.position.set(0, 0, CONFIG.cameraDistance);
+        
+        // Renderer
+        renderer = new THREE.WebGLRenderer({ 
+          canvas, 
+          antialias: true, 
+          alpha: true,
+          preserveDrawingBuffer: true 
+        });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        // Tone mapping handled by ToneMappingShader pass in EffectComposer
+        renderer.toneMapping = THREE.NoToneMapping;
+        
+        // Controls
+        controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.enablePan = true;
+        controls.minDistance = CONFIG.minDistance;
+        controls.maxDistance = CONFIG.maxDistance;
+        controls.autoRotate = CONFIG.autoRotate;
+        controls.autoRotateSpeed = 0.5;
+        
+        // Post-processing with fallbacks for missing shaders
+        composer = new EffectComposer(renderer);
+        composer.addPass(new RenderPass(scene, camera));
+        
+        bloomPass = new UnrealBloomPass(
+          new THREE.Vector2(window.innerWidth, window.innerHeight),
+          0.5, 0.4, 0.85
+        );
+        composer.addPass(bloomPass);
+        
+        // FXAA for anti-aliasing (fallback if FXAAShader unavailable)
+        try {
+          const fxaaPass = new ShaderPass(FXAAShader);
+          fxaaPass.material.uniforms['resolution'].value.set(1 / window.innerWidth, 1 / window.innerHeight);
+          composer.addPass(fxaaPass);
+        } catch (e) {
+          console.warn('FXAAShader unavailable, skipping FXAA pass:', e);
+        }
+        
+        // Tone mapping pass (required when using EffectComposer - renderer.toneMapping is ignored)
+        try {
+          const toneMappingPass = new ShaderPass(ToneMappingShader);
+          toneMappingPass.material.uniforms['toneMapping'].value = THREE.ACESFilmicToneMapping;
+          toneMappingPass.material.uniforms['exposure'].value = 1.2; // Slightly higher for dark procedural textures
+          composer.addPass(toneMappingPass);
+        } catch (e) {
+          console.warn('ToneMappingShader unavailable, using NoToneMapping fallback:', e);
+          renderer.toneMapping = THREE.ACESFilmicToneMapping;
+          renderer.toneMappingExposure = 1.2;
+        }
+        
+        // Gamma correction pass (ensures linear->sRGB for final output)
+        try {
+          const gammaPass = new ShaderPass(GammaCorrectionShader);
+          composer.addPass(gammaPass);
+        } catch (e) {
+          console.warn('GammaCorrectionShader unavailable, skipping gamma pass:', e);
+        }
+        
+        // Create lights (required for MeshStandardMaterial)
+        createLights();
+
+        // Create globe
+        createGlobe();
+        createAtmosphere();
+        createStars();
+        createFlightPaths();
+        
+        // Event listeners
+        window.addEventListener('resize', onResize);
+        controls.addEventListener('change', () => {
+          if (isReady) sendCameraState();
+        });
+        
+        // Hide loading, show canvas
+        loadingEl.classList.add('hidden');
+        canvas.style.display = 'block';
+        
+        // Send ready event
+        sendReady();
+        
+        // Start animation loop
+        animate();
+      } catch (error) {
+        console.error('Globe initialization failed:', error);
+        // Always hide loading spinner on error
+        loadingEl.classList.add('hidden');
+        loadingEl.innerHTML = `<div class="error">Failed to initialize: ${error.message}</div>`;
+        loadingEl.style.display = 'block';
+        sendError(error.message);
+      }
+    }
+    
+    function createGlobe() {
+      const geometry = new THREE.SphereGeometry(CONFIG.globeRadius, 64, 64);
+      globeMesh = new THREE.Mesh(geometry, createGlobeMaterial());
+      scene.add(globeMesh);
+    }
+    
+    function createGlobeMaterial() {
+      // Create procedural earth-like material with mobile/Brave compatibility
+      const maxTextureSize = renderer?.capabilities?.maxTextureSize || 2048;
+      const textureSize = Math.min(2048, maxTextureSize);
+      const canvas = document.createElement('canvas');
+      canvas.width = textureSize;
+      canvas.height = textureSize / 2;
+      const ctx = canvas.getContext('2d');
+      
+      if (!ctx) {
+        console.error('Failed to get 2D context for globe texture');
+        // Fallback: simple colored material
+        return new THREE.MeshStandardMaterial({
+          color: 0x2d5a3d,
+          roughness: 0.7,
+          metalness: 0.1
+        });
+      }
+      
+      // Base ocean color - brighter for tone mapping
+      ctx.fillStyle = '#144a7a';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      
+      // Draw simplified continents - brighter greens/browns
+      ctx.fillStyle = '#2d7a3d';
+      drawContinents(ctx, canvas.width, canvas.height);
+      
+      // Add some noise for texture
+      addNoise(ctx, canvas.width, canvas.height, 0.1);
+      
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.wrapS = THREE.RepeatWrapping;
+      texture.wrapT = THREE.ClampToEdgeWrapping;
+      texture.minFilter = THREE.LinearMipmapLinearFilter;
+      texture.magFilter = THREE.LinearFilter;
+      texture.generateMipmaps = true;
+      texture.colorSpace = THREE.SRGBColorSpace;
+      
+      return new THREE.MeshStandardMaterial({
+        map: texture,
+        roughness: 0.7,
+        metalness: 0.1,
+        color: 0xffffff
+      });
+    }
+    
+    function createThermalMaterial() {
+      const maxTextureSize = renderer?.capabilities?.maxTextureSize || 2048;
+      const textureSize = Math.min(2048, maxTextureSize);
+      const canvas = document.createElement('canvas');
+      canvas.width = textureSize;
+      canvas.height = textureSize / 2;
+      const ctx = canvas.getContext('2d');
+      
+      if (!ctx) {
+        console.error('Failed to get 2D context for thermal texture');
+        return new THREE.MeshStandardMaterial({
+          color: 0xff4400,
+          roughness: 0.6,
+          metalness: 0.3,
+          emissive: 0xff2200,
+          emissiveIntensity: 1.0,
+          emissiveMap: null
+        });
+      }
+      
+      // Thermal base - dark but not pure black
+      ctx.fillStyle = '#1a0000';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      
+      // Draw continents in thermal colors - bright red/orange
+      ctx.fillStyle = '#ff5500';
+      drawContinents(ctx, canvas.width, canvas.height);
+      
+      // Add thermal noise
+      addNoise(ctx, canvas.width, canvas.height, 0.3);
+      
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.wrapS = THREE.RepeatWrapping;
+      texture.wrapT = THREE.ClampToEdgeWrapping;
+      texture.colorSpace = THREE.SRGBColorSpace;
+      
+      // Emissive map for self-illumination (same as color map but brighter)
+      const emissiveCanvas = document.createElement('canvas');
+      emissiveCanvas.width = textureSize;
+      emissiveCanvas.height = textureSize / 2;
+      const emissiveCtx = emissiveCanvas.getContext('2d');
+      if (emissiveCtx) {
+        emissiveCtx.fillStyle = '#0a0000';
+        emissiveCtx.fillRect(0, 0, emissiveCanvas.width, emissiveCanvas.height);
+        emissiveCtx.fillStyle = '#ff8800';
+        drawContinents(emissiveCtx, emissiveCanvas.width, emissiveCanvas.height);
+      }
+      const emissiveTexture = new THREE.CanvasTexture(emissiveCanvas);
+      emissiveTexture.wrapS = THREE.RepeatWrapping;
+      emissiveTexture.wrapT = THREE.ClampToEdgeWrapping;
+      emissiveTexture.colorSpace = THREE.SRGBColorSpace;
+      
+      return new THREE.MeshStandardMaterial({
+        map: texture,
+        emissiveMap: emissiveTexture,
+        roughness: 0.5,
+        metalness: 0.2,
+        color: 0xff6600,
+        emissive: 0xff4400, // Linear RGB - three.js treats emissive as linear
+        emissiveIntensity: 1.2
+      });
+    }
+    
+    function drawContinents(ctx, w, h) {
+      // Simplified continent shapes using bezier curves
+      const continents = [
+        // North America
+        { points: [[0.15, 0.15], [0.3, 0.1], [0.28, 0.35], [0.18, 0.4], [0.12, 0.3], [0.1, 0.2]], scale: 1 },
+        // South America
+        { points: [[0.18, 0.45], [0.25, 0.5], [0.22, 0.8], [0.15, 0.85], [0.12, 0.7], [0.14, 0.55]], scale: 1 },
+        // Europe/Africa
+        { points: [[0.45, 0.15], [0.55, 0.12], [0.58, 0.25], [0.55, 0.45], [0.5, 0.6], [0.45, 0.7], [0.42, 0.5], [0.43, 0.3]], scale: 1 },
+        // Asia
+        { points: [[0.6, 0.1], [0.85, 0.08], [0.9, 0.2], [0.92, 0.35], [0.85, 0.45], [0.75, 0.4], [0.65, 0.3], [0.6, 0.2]], scale: 1 },
+        // Australia
+        { points: [[0.75, 0.65], [0.85, 0.62], [0.88, 0.7], [0.83, 0.8], [0.75, 0.82], [0.72, 0.72]], scale: 1 },
+        // Antarctica
+        { points: [[0.3, 0.9], [0.5, 0.9], [0.7, 0.9], [0.5, 0.95]], scale: 1 }
+      ];
+      
+      continents.forEach(cont => {
+        ctx.beginPath();
+        const pts = cont.points;
+        ctx.moveTo(pts[0][0] * w, pts[0][1] * h);
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(pts[i][0] * w, pts[i][1] * h);
+        }
+        ctx.closePath();
+        ctx.fill();
+      });
+    }
+    
+    function addNoise(ctx, w, h, intensity) {
+      const imageData = ctx.getImageData(0, 0, w, h);
+      const data = imageData.data;
+      for (let i = 0; i < data.length; i += 4) {
+        const noise = (Math.random() - 0.5) * intensity * 255;
+        data[i] = Math.max(0, Math.min(255, data[i] + noise));
+        data[i+1] = Math.max(0, Math.min(255, data[i+1] + noise));
+        data[i+2] = Math.max(0, Math.min(255, data[i+2] + noise));
+      }
+      ctx.putImageData(imageData, 0, 0);
+    }
+    
+    function createAtmosphere() {
+      const geometry = new THREE.SphereGeometry(CONFIG.atmosphereRadius, 32, 32);
+      atmosphereMesh = new THREE.Mesh(geometry, createAtmosphereMaterial());
+      scene.add(atmosphereMesh);
+    }
+    
+    function createAtmosphereMaterial() {
+      return new THREE.ShaderMaterial({
+        uniforms: {
+          'glowColor': { value: new THREE.Color(0x00d4ff) },
+          'viewVector': { value: camera.position }
+        },
+        vertexShader: `
+          varying vec3 vNormal;
+          varying vec3 vPosition;
+          void main() {
+            vNormal = normalize(normalMatrix * normal);
+            vPosition = (modelViewMatrix * vec4(position, 1.0)).xyz;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 glowColor;
+          varying vec3 vNormal;
+          varying vec3 vPosition;
+          void main() {
+            float intensity = pow(0.6 - dot(vNormal, vec3(0, 0, 1.0)), 2.0);
+            gl_FragColor = vec4(glowColor, 1.0) * intensity * 0.3;
+          }
+        `,
+        side: THREE.BackSide,
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        depthWrite: false
+      });
+    }
+    
+    function createThermalAtmosphereMaterial() {
+      return new THREE.ShaderMaterial({
+        uniforms: {
+          'glowColor': { value: new THREE.Color(0xff4400) },
+          'viewVector': { value: camera.position }
+        },
+        vertexShader: `
+          varying vec3 vNormal;
+          void main() {
+            vNormal = normalize(normalMatrix * normal);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 glowColor;
+          varying vec3 vNormal;
+          void main() {
+            float intensity = pow(0.5 - dot(vNormal, vec3(0, 0, 1.0)), 2.0);
+            gl_FragColor = vec4(glowColor, 1.0) * intensity * 0.4;
+          }
+        `,
+        side: THREE.BackSide,
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        depthWrite: false
+      });
+    }
+    
+    function createStars() {
+      const geometry = new THREE.BufferGeometry();
+      const count = 3000;
+      const positions = new Float32Array(count * 3);
+      const colors = new Float32Array(count * 3);
+      const sizes = new Float32Array(count);
+      
+      for (let i = 0; i < count; i++) {
+        const radius = 20 + Math.random() * 30;
+        const theta = Math.random() * Math.PI * 2;
+        const phi = Math.acos(2 * Math.random() - 1);
+        
+        positions[i * 3] = radius * Math.sin(phi) * Math.cos(theta);
+        positions[i * 3 + 1] = radius * Math.sin(phi) * Math.sin(theta);
+        positions[i * 3 + 2] = radius * Math.cos(phi);
+        
+        const colorChoice = Math.random();
+        if (colorChoice < 0.6) {
+          colors[i * 3] = 1.0; colors[i * 3 + 1] = 1.0; colors[i * 3 + 2] = 1.0;
+        } else if (colorChoice < 0.8) {
+          colors[i * 3] = 1.0; colors[i * 3 + 1] = 0.8; colors[i * 3 + 2] = 0.6;
+        } else {
+          colors[i * 3] = 0.6; colors[i * 3 + 1] = 0.8; colors[i * 3 + 2] = 1.0;
+        }
+        
+        sizes[i] = Math.random() * 1.5 + 0.5;
+      }
+      
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      geometry.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+      
+      const material = new THREE.PointsMaterial({
+        size: 1,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.8,
+        sizeAttenuation: true
+      });
+      
+      const stars = new THREE.Points(geometry, material);
+      scene.add(stars);
+      return stars;
+    }
+    
+    function createLights() {
+      // Ambient light for base illumination
+      const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+      scene.add(ambientLight);
+
+      // Directional light to simulate sun
+      const sunLight = new THREE.DirectionalLight(0xffffff, 1.0);
+      sunLight.position.set(5, 3, 5);
+      sunLight.castShadow = false;
+      scene.add(sunLight);
+
+      // Hemisphere light for natural sky/ground gradient
+      const hemisphereLight = new THREE.HemisphereLight(0x88ccff, 0x224422, 0.4);
+      scene.add(hemisphereLight);
+    }
+
+    function createFlightPaths() {
+      // Create curved flight paths between major cities
+      const routes = [
+        { from: 'tokyo', to: 'sanfrancisco' },
+        { from: 'tokyo', to: 'london' },
+        { from: 'newyork', to: 'london' },
+        { from: 'newyork', to: 'tokyo' },
+        { from: 'dubai', to: 'singapore' },
+        { from: 'dubai', to: 'london' },
+        { from: 'sydney', to: 'singapore' },
+        { from: 'sydney', to: 'tokyo' },
+        { from: 'amsterdam', to: 'newyork' },
+        { from: 'amsterdam', to: 'dubai' }
+      ];
+      
+      routes.forEach(route => {
+        const from = CONFIG.locations[route.from];
+        const to = CONFIG.locations[route.to];
+        if (!from || !to) return;
+        
+        const path = createCurvedPath(from, to);
+        path.visible = CONFIG.layers.flights.enabled;
+        scene.add(path);
+        flightPaths.push(path);
+      });
+    }
+    
+    function createCurvedPath(from, to) {
+      const fromPos = latLonToVector3(from.lat, from.lon, CONFIG.globeRadius + 0.05);
+      const toPos = latLonToVector3(to.lat, to.lon, CONFIG.globeRadius + 0.05);
+      
+      // Create arc curve
+      const midPoint = new THREE.Vector3().addVectors(fromPos, toPos).multiplyScalar(0.5).normalize().multiplyScalar(CONFIG.globeRadius + 0.3);
+      const curve = new THREE.QuadraticBezierCurve3(fromPos, midPoint, toPos);
+      
+      const points = curve.getPoints(50);
+      const geometry = new THREE.BufferGeometry().setFromPoints(points);
+      
+      const material = new THREE.LineBasicMaterial({ 
+        color: 0x00d4ff, 
+        transparent: true, 
+        opacity: 0.6,
+        linewidth: 2
+      });
+      
+      return new THREE.Line(geometry, material);
+    }
+    
+    function latLonToVector3(lat, lon, radius) {
+      const phi = (90 - lat) * Math.PI / 180;
+      const theta = (lon + 180) * Math.PI / 180;
+      return new THREE.Vector3(
+        radius * Math.sin(phi) * Math.cos(theta),
+        radius * Math.cos(phi),
+        radius * Math.sin(phi) * Math.sin(theta)
+      );
+    }
+    
+    // ============ ANIMATION LOOP ============
+    
+    function animate() {
+      animationId = requestAnimationFrame(animate);
+      
+      // Rotate globe slowly
+      if (globeMesh && !cockpitMode) {
+        globeMesh.rotation.y += CONFIG.rotationSpeed;
+        if (atmosphereMesh) atmosphereMesh.rotation.y += CONFIG.rotationSpeed;
+        if (cloudMesh) cloudMesh.rotation.y += CONFIG.rotationSpeed * 0.8;
+      }
+      
+      // Animate flight paths
+      flightPaths.forEach((path, i) => {
+        if (path.visible) {
+          path.material.opacity = 0.4 + 0.3 * Math.sin(performance.now() * 0.002 + i);
+        }
+      });
+      
+      controls.update();
+      
+      // Use composer for post-processing
+      composer.render();
+    }
+    
+    function onResize() {
+      const width = window.innerWidth;
+      const height = window.innerHeight;
+      
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      
+      renderer.setSize(width, height);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      
+      composer.setSize(width, height);
+      bloomPass.setSize(width, height);
+      
+      // Update FXAA resolution
+      const fxaaPass = composer.passes.find(p => p.material && p.material.uniforms.resolution);
+      if (fxaaPass) {
+        fxaaPass.material.uniforms['resolution'].value.set(1 / width, 1 / height);
+      }
+      
+      // Update tone mapping exposure if needed
+      const tonePass = composer.passes.find(p => p.material && p.material.uniforms.exposure);
+      if (tonePass) {
+        tonePass.material.uniforms['exposure'].value = 1.2;
+      }
+    }
+    
+    // ============ INITIALIZATION ============
+    
+    // Get bridge_origin from URL if provided
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.has('bridge_origin')) {
+      bridgeOrigin = decodeURIComponent(urlParams.get('bridge_origin'));
+    }
+    
+    // Initialize when DOM ready
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+    
+    // Cleanup on unload
+    window.addEventListener('beforeunload', () => {
+      if (animationId) cancelAnimationFrame(animationId);
+      window.removeEventListener('resize', onResize);
+      if (renderer) renderer.dispose();
+    });
+
+    // ============ CDN ERROR HANDLING & RETRY ============
+    
+    let initRetries = 0;
+    const MAX_INIT_RETRIES = 3;
+    
+    function showErrorAndHideSpinner(message) {
+      loadingEl.classList.add('hidden');
+      loadingEl.innerHTML = `<div class="error">${message}</div>`;
+      loadingEl.style.display = 'block';
+    }
+    
+    function attemptInit() {
+      if (typeof THREE === 'undefined') {
+        if (initRetries < MAX_INIT_RETRIES) {
+          initRetries++;
+          setTimeout(attemptInit, 1000 * initRetries);
+        } else {
+          showErrorAndHideSpinner('Failed to load Three.js after ' + MAX_INIT_RETRIES + ' retries. Please check your connection and refresh.');
+        }
+        return;
+      }
+      try {
+        init();
+      } catch (error) {
+        console.error('Globe initialization failed:', error);
+        if (initRetries < MAX_INIT_RETRIES) {
+          initRetries++;
+          showErrorAndHideSpinner('Initialization error (attempt ' + initRetries + '/' + MAX_INIT_RETRIES + '): ' + error.message + '. Retrying...');
+          setTimeout(() => {
+            loadingEl.innerHTML = `<div class="spinner"></div><div>Retrying initialization (${initRetries}/${MAX_INIT_RETRIES})...</div>`;
+            loadingEl.style.display = 'block';
+            setTimeout(attemptInit, 1000);
+          }, 1000);
+        } else {
+          showErrorAndHideSpinner('Failed to initialize after ' + MAX_INIT_RETRIES + ' attempts: ' + error.message);
+        }
+      }
+    }
+    
+    // Handle module script load errors (CDN failures)
+    const moduleScript = document.getElementById('gev-module');
+    moduleScript.addEventListener('error', (e) => {
+      console.error('GEV module script failed to load:', e);
+      showErrorAndHideSpinner('Failed to load GEV module. Retrying...');
+      setTimeout(() => {
+        location.reload();
+      }, 2000);
+    });
+    
+    // Handle importmap load errors
+    const importMapScript = document.getElementById('three-importmap');
+    importMapScript.addEventListener('error', (e) => {
+      console.error('Three.js importmap failed to load:', e);
+      showErrorAndHideSpinner('Failed to load Three.js dependencies. Retrying...');
+      setTimeout(() => {
+        location.reload();
+      }, 2000);
+    });
+    
+    // Start initialization when DOM is ready
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', attemptInit);
+    } else {
+      attemptInit();
+    }
+  </script>
+</body>
+</html>

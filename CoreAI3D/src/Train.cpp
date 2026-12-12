@@ -3415,6 +3415,60 @@ bool Training::saveFileDataset(int& datasetId, const std::string& datasetName, c
         return false;
     }
 }
+
+bool Training::saveDatasetToDatabase(int& datasetId, const std::string& datasetName, const std::string& description) {
+    if (isOfflineMode || !dbManager) {
+        std::cerr << "Cannot save dataset to database in offline mode or if database manager is not initialized." << std::endl;
+        return false;
+    }
+
+    try {
+        datasetId = dbManager->addDataset(datasetName, description, this->numSamples, this->inputSize, this->outputSize);
+        currentDatasetId = datasetId;
+        currentDatasetName = datasetName;
+
+        if (verbose) {
+            std::cout << "Dataset metadata added with ID: " << datasetId << std::endl;
+        }
+
+        long long datasetIdLong = static_cast<long long>(datasetId);
+        dbManager->clearDatasetRecords(datasetIdLong);
+
+        for (size_t i = 0; i < inputs.size(); ++i) {
+            dbManager->addDatasetRecord(datasetId, i, inputs[i], targets[i]);
+        }
+
+        if (verbose) {
+            std::cout << "All dataset records added to database for dataset ID: " << datasetId << std::endl;
+        }
+
+        // Save learning settings
+        dbManager->saveLearningSettings(datasetId, learningRate, 1, 100, 0.0, 0.0, 0.0, "adam", "mse", "relu");
+        if (verbose) {
+            std::cout << "Learning settings saved for dataset ID: " << datasetId << std::endl;
+        }
+
+        // Save model state in JSON format
+        nlohmann::json modelStateJson = getNetworkTopology();
+        modelStateJson["timestamp"] = std::chrono::system_clock::now().time_since_epoch().count();
+        modelStateJson["dataset_id"] = datasetId;
+        modelStateJson["dataset_name"] = datasetName;
+        modelStateJson["description"] = description;
+        modelStateJson["training_status"] = "saved";
+        modelStateJson["current_epoch"] = 0;
+        modelStateJson["current_loss"] = 0.0;
+
+        dbManager->saveModelState(datasetId, modelStateJson);
+        if (verbose) {
+            std::cout << "Model state (JSON) saved for dataset ID: " << datasetId << std::endl;
+        }
+
+        return true;
+    } catch (const std::exception& err) {
+        std::cerr << "Database error during dataset saving: " << err.what() << std::endl;
+        return false;
+    }
+}
 #endif
 
 // New method for loading plain text files

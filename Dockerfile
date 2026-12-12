@@ -128,6 +128,14 @@ COPY custom-ports/ ./custom-ports/
 RUN case "$(uname -m)" in x86_64|amd64) echo "OK: building on x86_64 ($(uname -m))" ;; \
     *) echo "ERROR: this Dockerfile requires an x86_64 host; detected $(uname -m)" ; exit 1 ;; esac
 
+# Patch built-in vcpkg ports to fix known issues
+RUN sed -i 's/-WError/-Werror/g' /opt/vcpkg/ports/minizip/portfile.cmake 2>/dev/null || true && \
+    sed -i 's/WError/Werror/g' /opt/vcpkg/ports/minizip/portfile.cmake 2>/dev/null || true && \
+    sed -i 's/355bf577a0.clean/355bf577a0.clean/g' /opt/vcpkg/ports/minizip/portfile.cmake 2>/dev/null || true
+
+# Fix kubazip hash - update SHA512 in portfile.cmake
+RUN sed -i 's/SHA512 [a-f0-9]*/SHA512 287bcb5c5441523c874c2bedd77fb63247a428fc9284affb3630c0490cef413b45af1ac512785b913072c24ead65c6437f1120064927f25ab57fbe8696608e3e/' /opt/vcpkg/ports/kubazip/portfile.cmake 2>/dev/null || true
+
 ENV VCPKG_MAX_CONCURRENCY=4 \
     VCPKG_KEEP_GOING=1 \
     CURL_MAX_RETRIES=10 \
@@ -149,6 +157,7 @@ RUN --mount=type=cache,target=/root/.cache/vcpkg \
         --overlay-ports=/app/custom-ports \
         --triplet=x64-linux \
         --vcpkg-root=/opt/vcpkg \
+        --clean-after-build \
         2>&1 ; echo $? > /tmp/vcpkg_rc ; } | tee /tmp/vcpkg-build.log ; \
       VCPKG_RC=$(cat /tmp/vcpkg_rc 2>/dev/null || echo 1) ; \
       if [ "$VCPKG_RC" -ne 0 ]; then \
@@ -174,7 +183,9 @@ RUN --mount=type=cache,target=/root/.cache/vcpkg \
                 tail -150 "$logfile" ; \
             done ; \
         exit 1 ; \
-      fi
+      fi; \
+    # Clean up buildtrees to save space after successful install
+    rm -rf /opt/vcpkg/buildtrees/*
 
 # ==============================================================================
 # Stage 4: Application build
@@ -252,6 +263,8 @@ ARG EXECUTABLE_NAME=${PROJECT_NAME}
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+SHELL ["/bin/bash", "-c"]
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libstdc++6 \
     libgcc-s1 \
@@ -277,11 +290,32 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /app/${PROJECT_NAME}/build/${PROJECT_NAME}/${EXECUTABLE_NAME} /app/${PROJECT_NAME}
+COPY --from=builder /app/${PROJECT_NAME}/build/${PROJECT_NAME}/${EXECUTABLE_NAME} /app/${PROJECT_NAME}/${EXECUTABLE_NAME}
 COPY --from=builder /app/${PROJECT_NAME}/build/${PROJECT_NAME}/config.json /app/config.json
+COPY --from=builder /app/${PROJECT_NAME}/build/${PROJECT_NAME}/config.json /app/${PROJECT_NAME}/config.json
 
-WORKDIR /app
+# Optionally copy MySQL Connector/C++ shared libraries from the builder
+# stage if they were built as shared libs.  With static linking (the default
+# vcpkg triplet) these files do not exist, so this step is a no-op.
+RUN set -e; \
+    found=0; \
+    for libdir in \
+        "/app/${PROJECT_NAME}/build/${PROJECT_NAME}" \
+        "/usr/lib/x86_64-linux-gnu" \
+        "/usr/lib" \
+        "/usr/local/lib" \
+    ; do \
+        if compgen -G "${libdir}/libmysqlcppconn*.so*" > /dev/null 2>&1; then \
+            cp -v ${libdir}/libmysqlcppconn*.so* /app/${PROJECT_NAME}/ 2>/dev/null || true; \
+            found=1; \
+        fi; \
+    done; \
+    if [ "$found" -eq 0 ]; then \
+        echo "INFO: No MySQL Connector/C++ shared libraries found (static linking assumed)."; \
+    fi
+
+WORKDIR /app/${PROJECT_NAME}
 
 EXPOSE 8080 8081
 
-CMD ["/bin/sh", "-c", "./${EXECUTABLE_NAME}"]
+CMD ["/app/CoreAI3D/CoreAI3D"]

@@ -1,0 +1,12 @@
+vcpkg_from_github(
+    OUT_SOURCE_PATH SOURCE_PATH
+    REPO kuba--/zip
+    REF v0.3.7
+    SHA512 287bcb5c5441523c874c2bedd77fb63247a428fc9284affb3630c0490cef413b45af1ac512785b913072c24ead65c6437f1120064927f25ab57fbe8696608e3e
+    HEAD_REF master
+)
+
+vcpkg_cmake_install(
+    SOURCE_PATH ${SOURCE_PATH}
+    CONFIG_ONLY
+)

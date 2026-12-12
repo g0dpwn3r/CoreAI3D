@@ -151,6 +151,101 @@ public:
     bool validateBetaKey(const std::string& key);
     bool useBetaKey(const std::string& key, const std::string& userId);
     void deactivateBetaKey(const std::string& key);
+    // Get detailed status of a beta key for diagnostic/error reporting
+    // Returns: "valid", "key_not_found", "key_revoked", "key_already_used", "key_expired", "key_max_uses_exceeded", "key_invalid"
+    std::string getBetaKeyStatus(const std::string& key);
+
+    // Creator Identity management (Phase 1)
+    struct CreatorIdentity {
+        int id;
+        std::string full_name;
+        std::string role;
+        std::string project;
+        std::string website;
+        std::string github;
+        std::string description;
+        std::string updated_by;
+        std::string created_at;
+        std::string updated_at;
+    };
+    void saveCreatorIdentity(const CreatorIdentity& identity);
+    CreatorIdentity getCreatorIdentity();
+    CreatorIdentity getCreatorIdentityOrDefault(const CreatorIdentity& defaults);
+
+    // User memory management (Phase 2)
+    struct UserMemory {
+        long long id;
+        std::string user_id;
+        std::string category;
+        std::string key_name;
+        std::string content;
+        nlohmann::json embedding;
+        std::string metadata;
+        long long source_conversation_id;
+        float confidence;
+        int verified;
+        int is_active;
+        std::string created_at;
+        std::string updated_at;
+    };
+    long long saveUserMemory(const UserMemory& memory);
+    std::vector<UserMemory> getUserMemories(const std::string& userId, const std::string& category = "", int limit = 100);
+    std::vector<UserMemory> searchUserMemories(const std::string& userId, const std::string& query, int limit = 20);
+    UserMemory getUserMemory(long long id, const std::string& userId);
+    bool deactivateUserMemory(long long id, const std::string& userId);
+    bool deleteUserMemory(long long id, const std::string& userId);
+    int countUserMemories(const std::string& userId);
+
+    // Knowledge base management (Phase 4)
+    struct KnowledgeEntry {
+        long long id;
+        std::string topic;
+        std::string content;
+        std::string source_url;
+        std::string source_type;
+        int verified;
+        int retrieval_count;
+        std::string last_verified_at;
+        nlohmann::json embedding;
+        std::string metadata;
+        std::string created_at;
+        std::string updated_at;
+    };
+    long long saveKnowledgeEntry(const KnowledgeEntry& entry);
+    std::vector<KnowledgeEntry> searchKnowledge(const std::string& query, int limit = 20);
+    std::vector<KnowledgeEntry> getKnowledgeByTopic(const std::string& topic, int limit = 20);
+    bool verifyKnowledge(long long id);
+    void incrementKnowledgeRetrieval(long long id);
+
+    // Answer feedback (Phase 8)
+    struct AnswerFeedback {
+        long long id;
+        std::string user_id;
+        long long conversation_id;
+        long long message_id;
+        std::string rating;
+        std::string comment;
+        std::string answer_snapshot;
+        std::string created_at;
+    };
+    long long saveAnswerFeedback(const AnswerFeedback& feedback);
+    std::vector<AnswerFeedback> getFeedbackForConversation(long long conversationId);
+
+    // Project index (Phase 7)
+    struct ProjectIndexEntry {
+        long long id;
+        std::string file_path;
+        std::string file_type;
+        std::string language;
+        std::string summary;
+        nlohmann::json symbols;
+        nlohmann::json dependencies;
+        std::string last_indexed;
+        std::string content_hash;
+    };
+    void upsertProjectIndex(const ProjectIndexEntry& entry);
+    std::vector<ProjectIndexEntry> searchProjectIndex(const std::string& query, int limit = 20);
+    std::vector<ProjectIndexEntry> getProjectFiles(const std::string& language = "");
 
     // Chat history management methods
     void ensureChatSessionExists(int sessionId, const std::string& sessionName = "");

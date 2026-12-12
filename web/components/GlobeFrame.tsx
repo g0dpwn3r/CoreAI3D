@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useGlobeBridge, GlobeCommands } from '@/lib/gep-bridge';
 import { cn } from '@/lib/utils';
-import { Maximize, Minimize, Mic, Globe, AlertCircle, RefreshCw, Settings } from 'lucide-react';
+import { Maximize, Minimize, Mic, Globe, AlertCircle, RefreshCw, Settings, ChevronLeft, ChevronRight, Layers, MapPin, Video, Camera, Image as ImageIcon } from 'lucide-react';
 import { PermissionManager, useMicrophonePermission, type PermissionStatus } from '@/lib/permissions';
 
 interface GlobeFrameProps {
@@ -13,13 +13,22 @@ interface GlobeFrameProps {
 }
 
 export function GlobeFrame({ className, url, onEvent }: GlobeFrameProps) {
-  const globeUrl =
+  // Build the iframe src URL robustly:
+  // - Use provided url prop, or NEXT_PUBLIC_GLOBE_URL env var, or fallback to production URL
+  // - Ensure no trailing slash, then append bridge_origin with correct separator (? or &)
+  const rawUrl =
     url ||
     (typeof process !== 'undefined' && process.env.NEXT_PUBLIC_GLOBE_URL
       ? process.env.NEXT_PUBLIC_GLOBE_URL
-      : 'http://localhost:4173?embed=1');
+      : 'https://globe.coreai3d.nl/?embed=1');
+  
+  const baseUrl = rawUrl.replace(/\/$/, '');
+  const separator = baseUrl.includes('?') ? '&' : '?';
+  const globeUrl = `${baseUrl}${separator}bridge_origin=${encodeURIComponent(typeof window !== 'undefined' ? window.location.origin : '')}`;
   const [fullscreen, setFullscreen] = useState(false);
+  const [controlsOpen, setControlsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const isMobile = typeof window !== 'undefined' && window.innerWidth < 1024;
 
   const bridge = useGlobeBridge({
     origin: new URL(globeUrl).origin,
@@ -44,45 +53,116 @@ export function GlobeFrame({ className, url, onEvent }: GlobeFrameProps) {
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
+  // Auto-close controls on mobile when selecting an action
+  const handleMobileAction = () => {
+    if (isMobile) setControlsOpen(false);
+  };
+
   return (
     <div
       ref={containerRef}
       className={cn(
-        'relative bg-black rounded-xl border border-core-border overflow-hidden aspect-video',
+        'relative bg-black rounded-xl border border-core-border overflow-hidden',
         fullscreen
           ? 'fixed inset-0 z-50 w-screen h-screen bg-black'
-          : 'aspect-video',
+          : 'aspect-video lg:aspect-auto lg:h-[calc(100vh-5rem)]',
         className,
       )}
     >
       <iframe
         ref={bridge.iframeRef}
-        src={`${globeUrl}&bridge_origin=${encodeURIComponent(
-          typeof location !== 'undefined' ? location.origin : '',
-        )}`}
+        src={globeUrl}
         title="God's Eye View"
-        className="w-full h-full border-0 bg-black"
-        allow="fullscreen; autoplay; microphone; camera"
+        className="w-full h-full border-0 bg-black touch-none"
+        allow="fullscreen; autoplay; microphone; camera; gyroscope; accelerometer"
         loading="eager"
       />
       {!bridge.ready && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 text-text-muted">
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 text-text-muted z-10">
           <Globe className="w-12 h-12 mb-2 animate-pulse" />
           <div className="text-sm font-medium">Loading God's Eye View…</div>
-          <div className="text-xs text-text-muted mt-2">
-            {bridge.error ? bridge.error : 'Ensure GEV is running on port 4173'}
+          <div className="text-xs text-text-muted mt-2 text-center px-4">
+            {bridge.error ? bridge.error : 'Connecting to globe.coreai3d.nl…'}
           </div>
         </div>
       )}
-      <div className="absolute top-2 right-2 flex gap-1 z-20">
+
+      {/* Mobile Controls Toggle */}
+      {isMobile && (
         <button
-          onClick={toggleFullscreen}
-          className="p-2 rounded bg-black/60 text-white hover:bg-black/80 transition-colors"
-          aria-label={fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+          onClick={() => setControlsOpen(!controlsOpen)}
+          className="absolute top-2 right-2 z-20 p-3 rounded-full bg-black/60 text-white hover:bg-black/80 transition-colors min-h-[48px] min-w-[48px] flex items-center justify-center shadow-lg"
+          aria-label={controlsOpen ? 'Close controls' : 'Open controls'}
+          aria-expanded={controlsOpen}
         >
-          {fullscreen ? <Minimize className="w-5 h-5" /> : <Maximize className="w-5 h-5" />}
+          {controlsOpen ? <ChevronLeft className="w-5 h-5" /> : <Settings className="w-5 h-5" />}
         </button>
-      </div>
+      )}
+
+      {/* Desktop Fullscreen Button */}
+      {!isMobile && (
+        <div className="absolute top-2 right-2 flex gap-1 z-20">
+          <button
+            onClick={toggleFullscreen}
+            className="p-2 rounded bg-black/60 text-white hover:bg-black/80 transition-colors min-h-[44px] min-w-[44px]"
+            aria-label={fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+          >
+            {fullscreen ? <Minimize className="w-5 h-5" /> : <Maximize className="w-5 h-5" />}
+          </button>
+        </div>
+      )}
+
+      {/* Mobile Controls Panel - Bottom Sheet */}
+      {isMobile && controlsOpen && (
+        <div className="fixed bottom-0 left-0 right-0 z-40 animate-slide-up pb-safe">
+          <div className="bg-core-bgSecondary border-t border-core-border rounded-t-2xl shadow-mobile-sheet max-h-[70vh] flex flex-col">
+            {/* Drag Handle */}
+            <div className="flex items-center justify-center py-2">
+              <div className="w-10 h-1 bg-core-border rounded-full" />
+            </div>
+            
+            {/* Controls Header */}
+            <div className="px-4 py-3 border-b border-core-border flex items-center justify-between">
+              <h2 className="text-lg font-semibold text-text-primary flex items-center gap-2">
+                <Globe className="w-5 h-5" /> Globe Controls
+              </h2>
+              <button
+                onClick={() => setControlsOpen(false)}
+                className="p-2 text-text-muted hover:text-text-primary hover:bg-core-cardHover rounded-lg transition-colors min-h-[44px] min-w-[44px]"
+                aria-label="Close controls"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Controls Content */}
+            <div className="flex-1 overflow-y-auto p-3 scroll-touch">
+              <GlobeControl 
+                send={bridge.send} 
+                sendAndAwait={bridge.sendAndAwait} 
+                ready={bridge.ready}
+                onAction={handleMobileAction}
+              />
+              <div className="pt-2">
+                <GlobeMIC send={bridge.send} ready={bridge.ready} />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Desktop Controls Overlay - Top Right when not in sidebar */}
+      {!isMobile && !fullscreen && (
+        <div className="absolute top-2 right-2 z-10">
+          <div className="bg-core-card/90 backdrop-blur-sm border border-core-border rounded-xl p-2 shadow-lg min-w-[200px]">
+            <GlobeControl 
+              send={bridge.send} 
+              sendAndAwait={bridge.sendAndAwait} 
+              ready={bridge.ready}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -91,10 +171,12 @@ interface GlobeControlProps {
   send: (message: any) => void;
   sendAndAwait: (message: any, timeoutMs?: number) => Promise<any>;
   ready: boolean;
+  onAction?: () => void;
 }
 
-export function GlobeControl({ send, sendAndAwait, ready }: GlobeControlProps) {
+export function GlobeControl({ send, sendAndAwait, ready, onAction }: GlobeControlProps) {
   const [last, setLast] = useState<string>('');
+  const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
 
   const invoke = async (name: keyof typeof GlobeCommands, args: any) => {
     if (!ready) return;
@@ -104,76 +186,54 @@ export function GlobeControl({ send, sendAndAwait, ready }: GlobeControlProps) {
       setLast(
         `ok: ${String((reply as any)?.payload?.ok ?? (reply as any)?.ok)}`,
       );
+      onAction?.();
     } catch (err) {
       setLast('error: ' + (err as Error)?.message);
     }
   };
 
+  const buttons: Array<{ name: keyof typeof GlobeCommands; args: any; label: string; icon: any }> = [
+    { name: 'flyTo', args: { locationId: 'tokyo', viewMode: 'close' }, label: 'Fly to Tokyo', icon: MapPin },
+    { name: 'enterCockpit', args: { targetLayer: 'flights' }, label: 'Enter Cockpit', icon: Video },
+    { name: 'exitCockpit', args: {}, label: 'Exit Cockpit', icon: Minimize },
+    { name: 'applySensorStyle', args: { style: 'thermal' }, label: 'Thermal', icon: Camera },
+    { name: 'setLayer', args: { layerId: 'flights', enabled: true }, label: 'Flights On', icon: Layers },
+    { name: 'setLayer', args: { layerId: 'flights', enabled: false }, label: 'Flights Off', icon: Layers },
+    { name: 'runDirectorScene', args: { action: 'list' }, label: 'Director List', icon: ImageIcon },
+    { name: 'captureScreenshot', args: {}, label: 'Screenshot', icon: Camera },
+  ];
+
   return (
-    <div className="bg-core-card border border-core-border rounded-xl p-4 space-y-3">
+    <div className={cn('space-y-2', isMobile && 'p-1')}>
       <h2 className="text-sm font-bold text-text-primary flex items-center gap-2">
         <Globe className="w-4 h-4" /> Globe Control
       </h2>
-      <div className="grid grid-cols-2 gap-2">
-        <button
-          onClick={() => invoke('flyTo', { locationId: 'tokyo', viewMode: 'close' })}
-          disabled={!ready}
-          className="px-3 py-2 rounded bg-electric-blue/10 text-electric-blue hover:bg-electric-blue/20 disabled:opacity-50 text-sm transition-colors"
-        >
-          Fly to Tokyo
-        </button>
-        <button
-          onClick={() => invoke('enterCockpit', { targetLayer: 'flights' })}
-          disabled={!ready}
-          className="px-3 py-2 rounded bg-electric-blue/10 text-electric-blue hover:bg-electric-blue/20 disabled:opacity-50 text-sm transition-colors"
-        >
-          Enter Cockpit
-        </button>
-        <button
-          onClick={() => invoke('exitCockpit', {})}
-          disabled={!ready}
-          className="px-3 py-2 rounded bg-electric-blue/10 text-electric-blue hover:bg-electric-blue/20 disabled:opacity-50 text-sm transition-colors"
-        >
-          Exit Cockpit
-        </button>
-        <button
-          onClick={() => invoke('applySensorStyle', { style: 'thermal' })}
-          disabled={!ready}
-          className="px-3 py-2 rounded bg-electric-blue/10 text-electric-blue hover:bg-electric-blue/20 disabled:opacity-50 text-sm transition-colors"
-        >
-          Thermal
-        </button>
-        <button
-          onClick={() => invoke('setLayer', { layerId: 'flights', enabled: true })}
-          disabled={!ready}
-          className="px-3 py-2 rounded bg-electric-blue/10 text-electric-blue hover:bg-electric-blue/20 disabled:opacity-50 text-sm transition-colors"
-        >
-          Layer: Flights On
-        </button>
-        <button
-          onClick={() => invoke('setLayer', { layerId: 'flights', enabled: false })}
-          disabled={!ready}
-          className="px-3 py-2 rounded bg-electric-blue/10 text-electric-blue hover:bg-electric-blue/20 disabled:opacity-50 text-sm transition-colors"
-        >
-          Layer: Flights Off
-        </button>
-        <button
-          onClick={() => invoke('runDirectorScene', { action: 'list' })}
-          disabled={!ready}
-          className="px-3 py-2 rounded bg-electric-blue/10 text-electric-blue hover:bg-electric-blue/20 disabled:opacity-50 text-sm transition-colors"
-        >
-          Director List
-        </button>
-        <button
-          onClick={() => invoke('captureScreenshot', {})}
-          disabled={!ready}
-          className="px-3 py-2 rounded bg-electric-blue/10 text-electric-blue hover:bg-electric-blue/20 disabled:opacity-50 text-sm transition-colors"
-        >
-          Screenshot
-        </button>
+      <div className={cn('grid gap-2', isMobile ? 'grid-cols-2' : 'grid-cols-1')}>
+        {buttons.map((btn) => {
+          const Icon = btn.icon;
+          return (
+            <button
+              key={btn.name}
+              onClick={() => invoke(btn.name, btn.args)}
+              disabled={!ready}
+              className={cn(
+                'px-3 py-2.5 rounded-lg bg-electric-blue/10 text-electric-blue hover:bg-electric-blue/20 disabled:opacity-50 transition-colors',
+                'flex items-center gap-2 font-medium text-sm',
+                'min-h-[44px] min-w-[44px]',
+                isMobile && 'justify-center px-2 py-3 text-xs'
+              )}
+            >
+              <Icon className="w-4 h-4 flex-shrink-0" />
+              <span className={isMobile ? 'hidden sm:inline' : 'inline'}>{btn.label}</span>
+              <span className={isMobile ? 'inline sm:hidden' : 'hidden'}>
+                {btn.label.split(' ').map(w => w[0]).join('')}
+              </span>
+            </button>
+          );
+        })}
       </div>
       {last && (
-        <div className="text-xs text-text-muted border-t border-core-border/50 pt-2">
+        <div className="text-xs text-text-muted border-t border-core-border/50 pt-2 text-center">
           {last}
         </div>
       )}
@@ -200,8 +260,8 @@ export function GlobeMIC({ send, ready }: GlobeMICProps) {
   const permissionManager = PermissionManager.getInstance();
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const recognitionRef = useRef<any>(null);
+  const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
 
-  // Check permission status on mount
   useEffect(() => {
     if (!ready) return;
     const checkStatus = async () => {
@@ -225,7 +285,6 @@ export function GlobeMIC({ send, ready }: GlobeMICProps) {
   const handleMicClick = async () => {
     if (!ready) return;
 
-    // If already denied, show guide
     if (permissionStatus.denied && !permissionStatus.prompt) {
       setShowPermissionGuide(true);
       setError('Microphone access denied. Please enable it in browser settings.');
@@ -234,19 +293,13 @@ export function GlobeMIC({ send, ready }: GlobeMICProps) {
 
     try {
       setError(null);
-      
-      // Request microphone access with user gesture
       const stream = await permissionManager.requestMicrophoneWithUserGesture();
       mediaStreamRef.current = stream;
-      
       setPermissionStatus({ granted: true, denied: false, prompt: false, unavailable: false });
-      
-      // Start speech recognition
       startSpeechRecognition();
     } catch (err) {
       const errorName = (err as Error)?.name || '';
       const errorMessage = (err as Error)?.message || 'Unknown error';
-      
       let userMessage = '';
       let showGuide = false;
 
@@ -279,7 +332,6 @@ export function GlobeMIC({ send, ready }: GlobeMICProps) {
       setError(userMessage);
       if (showGuide) setShowPermissionGuide(true);
       
-      // Update permission status
       if (errorName === 'NotAllowedError' || errorName === 'SecurityError') {
         setPermissionStatus({ granted: false, denied: true, prompt: true, unavailable: false });
       } else if (errorName === 'NotFoundError') {
@@ -358,7 +410,6 @@ export function GlobeMIC({ send, ready }: GlobeMICProps) {
     await handleMicClick();
   };
 
-  // Cleanup on unmount
   useEffect(() => {
     return () => {
       stopTracks();
@@ -368,8 +419,6 @@ export function GlobeMIC({ send, ready }: GlobeMICProps) {
     };
   }, [stopTracks]);
 
-  // Determine button state
-  const isMobile = permissionManager.isMobileDevice();
   const canRecord = ready && (permissionStatus.granted || permissionStatus.prompt);
   const isDenied = permissionStatus.denied && !permissionStatus.prompt;
   const isUnavailable = permissionStatus.unavailable;
@@ -378,12 +427,12 @@ export function GlobeMIC({ send, ready }: GlobeMICProps) {
     return (
       <div className="bg-core-card border border-core-border rounded-xl p-3">
         <div className="flex items-center gap-3">
-          <div className="p-2 rounded-full bg-gray-700 text-gray-400">
+          <div className="p-2 rounded-full bg-gray-700 text-gray-400 min-h-[44px] min-w-[44px] flex items-center justify-center">
             <Mic className="w-5 h-5" />
           </div>
           <div className="flex-1 min-w-0">
             <div className="text-xs font-medium text-text-primary">Microphone unavailable</div>
-            <div className="text-[10px] text-text-muted">
+            <div className="text-[11px] text-text-muted">
               {isMobile ? 'Mobile browser does not support microphone access' : 'Microphone API not supported'}
             </div>
           </div>
@@ -400,6 +449,7 @@ export function GlobeMIC({ send, ready }: GlobeMICProps) {
           disabled={!canRecord || listening}
           className={cn(
             'p-2 rounded-full transition-colors flex items-center justify-center',
+            'min-h-[48px] min-w-[48px]',
             listening && 'bg-red-500 animate-pulse',
             !listening && canRecord && 'bg-electric-blue hover:bg-electric-blue/80',
             !listening && !canRecord && 'bg-gray-700 text-gray-500 cursor-not-allowed',
@@ -432,7 +482,7 @@ export function GlobeMIC({ send, ready }: GlobeMICProps) {
         {isDenied && (
           <button
             onClick={() => setShowPermissionGuide(true)}
-            className="p-1.5 text-text-muted hover:text-amber-400"
+            className="p-1.5 text-text-muted hover:text-amber-400 min-h-[44px] min-w-[44px] flex items-center justify-center"
             aria-label="Permission help"
           >
             <AlertCircle className="w-4 h-4" />
@@ -440,7 +490,7 @@ export function GlobeMIC({ send, ready }: GlobeMICProps) {
         )}
 
         {showPermissionGuide && (
-          <div className="absolute bottom-full left-0 right-0 mb-2 p-3 bg-gray-900 border border-red-500/50 rounded-lg text-xs z-10 animate-slide-up">
+          <div className="absolute bottom-full left-0 right-0 mb-2 p-3 bg-gray-900 border border-red-500/50 rounded-lg text-xs z-10 animate-slide-up max-w-sm mx-auto">
             <div className="flex items-start gap-2 text-red-300">
               <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
               <div className="flex-1">
@@ -459,13 +509,13 @@ export function GlobeMIC({ send, ready }: GlobeMICProps) {
                 <div className="flex gap-2 mt-3">
                   <button
                     onClick={handleRetry}
-                    className="flex-1 px-2 py-1.5 bg-electric-blue text-white rounded text-xs hover:bg-electric-blue/80"
+                    className="flex-1 px-2 py-1.5 bg-electric-blue text-white rounded text-xs hover:bg-electric-blue/80 min-h-[44px]"
                   >
                     <RefreshCw className="w-3 h-3 inline mr-1" /> Retry
                   </button>
                   <button
                     onClick={() => setShowPermissionGuide(false)}
-                    className="px-2 py-1.5 bg-gray-700 text-white rounded text-xs hover:bg-gray-600"
+                    className="px-2 py-1.5 bg-gray-700 text-white rounded text-xs hover:bg-gray-600 min-h-[44px]"
                   >
                     Dismiss
                   </button>
@@ -476,7 +526,7 @@ export function GlobeMIC({ send, ready }: GlobeMICProps) {
         )}
 
         {error && !showPermissionGuide && !isDenied && (
-          <div className="absolute bottom-full left-0 right-0 mb-2 p-2 bg-red-500/20 border border-red-500/50 rounded-lg text-xs text-red-300 z-10 animate-slide-up">
+          <div className="absolute bottom-full left-0 right-0 mb-2 p-2 bg-red-500/20 border border-red-500/50 rounded-lg text-xs text-red-300 z-10 animate-slide-up max-w-sm mx-auto">
             {error}
             <button
               onClick={() => setError(null)}

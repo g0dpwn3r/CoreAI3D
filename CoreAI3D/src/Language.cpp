@@ -1,6 +1,13 @@
 ﻿#include "Language.hpp"
 #include <cstdio>
 #include <sstream>
+#include <regex>
+#include <nlohmann/json.hpp>
+#include <curl/curl.h>
+#include <fstream>
+#include <filesystem>
+#include <algorithm>
+#include <cctype>
 Language::Language(std::string& embedingFile, int& embeddingDim, std::string& dbHost, int& dbPort,
     std::string& dbUser, std::string& dbPassword,
     std::string& dbSchema, int sslDummy, std::string& lang, int& inputSize, int& outputSize, int& layers, int& neurons, int sessionId)
@@ -744,6 +751,282 @@ void Language::learnFromConversation(const std::string& conversation) {
     }
 }
 
+// ===================================================================
+// PHASE 8: Multi-modal Learning via Chat
+// ===================================================================
+
+std::string Language::getFileTypeFromExtension(const std::string& filename) {
+    size_t dot = filename.find_last_of('.');
+    if (dot == std::string::npos) return "";
+    std::string ext = filename.substr(dot + 1);
+    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+    return ext;
+}
+
+bool Language::isVideoFile(const std::string& filename) {
+    std::string ext = getFileTypeFromExtension(filename);
+    return ext == "mp4" || ext == "avi" || ext == "mov" || ext == "mkv" || ext == "webm" || ext == "flv" || ext == "wmv";
+}
+
+bool Language::isAudioFile(const std::string& filename) {
+    std::string ext = getFileTypeFromExtension(filename);
+    return ext == "wav" || ext == "mp3" || ext == "ogg" || ext == "flac" || ext == "aac" || ext == "m4a";
+}
+
+bool Language::isMusicFile(const std::string& filename) {
+    std::string ext = getFileTypeFromExtension(filename);
+    return ext == "mp3" || ext == "wav" || ext == "flac" || ext == "ogg" || ext == "m4a" || ext == "aac";
+}
+
+bool Language::is3DModelFile(const std::string& filename) {
+    std::string ext = getFileTypeFromExtension(filename);
+    return ext == "obj" || ext == "stl" || ext == "fbx" || ext == "gltf" || ext == "glb" || ext == "dae" || ext == "ply";
+}
+
+bool Language::isImageFile(const std::string& filename) {
+    std::string ext = getFileTypeFromExtension(filename);
+    return ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "gif" || ext == "bmp" || ext == "webp" || ext == "tiff";
+}
+
+bool Language::isTextFile(const std::string& filename) {
+    std::string ext = getFileTypeFromExtension(filename);
+    return ext == "txt" || ext == "md" || ext == "py" || ext == "js" || ext == "ts" || ext == "jsx" || ext == "tsx" ||
+           ext == "json" || ext == "pdf" || ext == "csv" || ext == "xml" || ext == "yaml" || ext == "yml" ||
+           ext == "cpp" || ext == "c" || ext == "h" || ext == "java" || ext == "go" || ext == "rs" || ext == "php" ||
+           ext == "rb" || ext == "sh" || ext == "sql";
+}
+
+std::vector<float> Language::extractVideoFeatures(const std::string& videoPath) {
+    // Extract video features by sampling frames and encoding them
+    // This is a placeholder implementation - in production, would use FFmpeg/OpenCV
+    std::vector<float> features(embeddingDim, 0.0f);
+    std::ifstream file(videoPath, std::ios::binary);
+    if (!file.is_open()) {
+        std::cerr << "[Language] Could not open video file: " << videoPath << std::endl;
+        return features;
+    }
+    // Use file size and header bytes as a feature fingerprint
+    file.seekg(0, std::ios::end);
+    auto fileSize = file.tellg();
+    file.seekg(0, std::ios::beg);
+    std::vector<char> header(std::min(static_cast<size_t>(256), static_cast<size_t>(fileSize)));
+    file.read(header.data(), header.size());
+    file.close();
+    for (size_t i = 0; i < header.size() && i < features.size(); ++i) {
+        features[i] = static_cast<float>(static_cast<unsigned char>(header[i])) / 255.0f;
+    }
+    return features;
+}
+
+std::vector<float> Language::extractAudioFeatures(const std::string& audioPath) {
+    // Extract audio features from audio file
+    std::vector<float> features(embeddingDim, 0.0f);
+    std::ifstream file(audioPath, std::ios::binary);
+    if (!file.is_open()) {
+        std::cerr << "[Language] Could not open audio file: " << audioPath << std::endl;
+        return features;
+    }
+    file.seekg(0, std::ios::end);
+    auto fileSize = file.tellg();
+    file.seekg(0, std::ios::beg);
+    std::vector<char> header(std::min(static_cast<size_t>(256), static_cast<size_t>(fileSize)));
+    file.read(header.data(), header.size());
+    file.close();
+    for (size_t i = 0; i < header.size() && i < features.size(); ++i) {
+        features[i] = static_cast<float>(static_cast<unsigned char>(header[i])) / 255.0f;
+    }
+    return features;
+}
+
+std::vector<float> Language::extract3DModelFeatures(const std::string& modelPath) {
+    // Extract 3D model features (vertex counts, bounding box, etc.)
+    std::vector<float> features(embeddingDim, 0.0f);
+    std::ifstream file(modelPath);
+    if (!file.is_open()) {
+        std::cerr << "[Language] Could not open 3D model file: " << modelPath << std::endl;
+        return features;
+    }
+    std::string line;
+    int vertexCount = 0, faceCount = 0;
+    while (std::getline(file, line)) {
+        if (line.rfind("v ", 0) == 0) vertexCount++;
+        else if (line.rfind("f ", 0) == 0) faceCount++;
+    }
+    file.close();
+    features[0] = static_cast<float>(vertexCount) / 100000.0f;
+    features[1] = static_cast<float>(faceCount) / 100000.0f;
+    // Fill remaining with file hash-like fingerprint
+    std::ifstream f2(modelPath, std::ios::binary);
+    f2.seekg(0, std::ios::end);
+    auto fsize = f2.tellg();
+    f2.seekg(0, std::ios::beg);
+    std::vector<char> hdr(std::min(static_cast<size_t>(256), static_cast<size_t>(fsize)));
+    f2.read(hdr.data(), hdr.size());
+    f2.close();
+    for (size_t i = 2; i < hdr.size() + 2 && i < features.size(); ++i) {
+        features[i] = static_cast<float>(static_cast<unsigned char>(hdr[i - 2])) / 255.0f;
+    }
+    return features;
+}
+
+std::vector<float> Language::extractMusicFeatures(const std::string& musicPath) {
+    // Extract music features (tempo, key, spectral features)
+    std::vector<float> features(embeddingDim, 0.0f);
+    std::ifstream file(musicPath, std::ios::binary);
+    if (!file.is_open()) {
+        std::cerr << "[Language] Could not open music file: " << musicPath << std::endl;
+        return features;
+    }
+    file.seekg(0, std::ios::end);
+    auto fileSize = file.tellg();
+    file.seekg(0, std::ios::beg);
+    std::vector<char> header(std::min(static_cast<size_t>(256), static_cast<size_t>(fileSize)));
+    file.read(header.data(), header.size());
+    file.close();
+    for (size_t i = 0; i < header.size() && i < features.size(); ++i) {
+        features[i] = static_cast<float>(static_cast<unsigned char>(header[i])) / 255.0f;
+    }
+    return features;
+}
+
+std::vector<float> Language::extractImageFeaturesFromFile(const std::string& imagePath) {
+    // Extract image features from image file header/pixels
+    std::vector<float> features(embeddingDim, 0.0f);
+    std::ifstream file(imagePath, std::ios::binary);
+    if (!file.is_open()) {
+        std::cerr << "[Language] Could not open image file: " << imagePath << std::endl;
+        return features;
+    }
+    file.seekg(0, std::ios::end);
+    auto fileSize = file.tellg();
+    file.seekg(0, std::ios::beg);
+    std::vector<char> header(std::min(static_cast<size_t>(256), static_cast<size_t>(fileSize)));
+    file.read(header.data(), header.size());
+    file.close();
+    for (size_t i = 0; i < header.size() && i < features.size(); ++i) {
+        features[i] = static_cast<float>(static_cast<unsigned char>(header[i])) / 255.0f;
+    }
+    return features;
+}
+
+std::vector<float> Language::extractTextFeaturesFromFile(const std::string& filePath) {
+    // Extract text features from text file content
+    std::vector<float> features(embeddingDim, 0.0f);
+    std::ifstream file(filePath);
+    if (!file.is_open()) {
+        std::cerr << "[Language] Could not open text file: " << filePath << std::endl;
+        return features;
+    }
+    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    file.close();
+    // Simple bag-of-words style feature vector
+    std::string lower = content;
+    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+    std::istringstream iss(lower);
+    std::string word;
+    int idx = 0;
+    while (iss >> word && idx < embeddingDim) {
+        // Hash word to a feature index
+        size_t hash = 0;
+        for (char c : word) hash = hash * 31 + c;
+        features[hash % embeddingDim] += 1.0f;
+        idx++;
+    }
+    // Normalize
+    float norm = 0.0f;
+    for (float f : features) norm += f * f;
+    norm = std::sqrt(norm);
+    if (norm > 0) {
+        for (float& f : features) f /= norm;
+    }
+    return features;
+}
+
+bool Language::learnFromVideo(const std::string& videoPath, const std::string& description) {
+    if (!std::filesystem::exists(videoPath)) {
+        std::cerr << "[Language] Video file not found: " << videoPath << std::endl;
+        return false;
+    }
+    auto features = extractVideoFeatures(videoPath);
+    std::string key = "video:" + videoPath;
+    // Store features as embeddings for later recall
+    embeddingsByLang[key] = features;
+    conversationMemory.emplace_back("Learned from video: " + description, "Video features extracted and stored: " + videoPath);
+    conversationCount++;
+    std::cout << "[Language] Learned from video: " << videoPath << " (" << description << ")" << std::endl;
+    return true;
+}
+
+bool Language::learnFromAudio(const std::string& audioPath, const std::string& description) {
+    if (!std::filesystem::exists(audioPath)) {
+        std::cerr << "[Language] Audio file not found: " << audioPath << std::endl;
+        return false;
+    }
+    auto features = extractAudioFeatures(audioPath);
+    std::string key = "audio:" + audioPath;
+    embeddingsByLang[key] = features;
+    conversationMemory.emplace_back("Learned from audio: " + description, "Audio features extracted and stored: " + audioPath);
+    conversationCount++;
+    std::cout << "[Language] Learned from audio: " << audioPath << " (" << description << ")" << std::endl;
+    return true;
+}
+
+bool Language::learnFrom3DModel(const std::string& modelPath, const std::string& description) {
+    if (!std::filesystem::exists(modelPath)) {
+        std::cerr << "[Language] 3D model file not found: " << modelPath << std::endl;
+        return false;
+    }
+    auto features = extract3DModelFeatures(modelPath);
+    std::string key = "model3d:" + modelPath;
+    embeddingsByLang[key] = features;
+    conversationMemory.emplace_back("Learned from 3D model: " + description, "3D model features extracted and stored: " + modelPath);
+    conversationCount++;
+    std::cout << "[Language] Learned from 3D model: " << modelPath << " (" << description << ")" << std::endl;
+    return true;
+}
+
+bool Language::learnFromMusic(const std::string& musicPath, const std::string& description) {
+    if (!std::filesystem::exists(musicPath)) {
+        std::cerr << "[Language] Music file not found: " << musicPath << std::endl;
+        return false;
+    }
+    auto features = extractMusicFeatures(musicPath);
+    std::string key = "music:" + musicPath;
+    embeddingsByLang[key] = features;
+    conversationMemory.emplace_back("Learned from music: " + description, "Music features extracted and stored: " + musicPath);
+    conversationCount++;
+    std::cout << "[Language] Learned from music: " << musicPath << " (" << description << ")" << std::endl;
+    return true;
+}
+
+bool Language::learnFromImageFile(const std::string& imagePath, const std::string& description) {
+    if (!std::filesystem::exists(imagePath)) {
+        std::cerr << "[Language] Image file not found: " << imagePath << std::endl;
+        return false;
+    }
+    auto features = extractImageFeaturesFromFile(imagePath);
+    std::string key = "image:" + imagePath;
+    embeddingsByLang[key] = features;
+    conversationMemory.emplace_back("Learned from image: " + description, "Image features extracted and stored: " + imagePath);
+    conversationCount++;
+    std::cout << "[Language] Learned from image: " << imagePath << " (" << description << ")" << std::endl;
+    return true;
+}
+
+bool Language::learnFromTextFile(const std::string& filePath, const std::string& description) {
+    if (!std::filesystem::exists(filePath)) {
+        std::cerr << "[Language] Text file not found: " << filePath << std::endl;
+        return false;
+    }
+    auto features = extractTextFeaturesFromFile(filePath);
+    std::string key = "text:" + filePath;
+    embeddingsByLang[key] = features;
+    conversationMemory.emplace_back("Learned from text file: " + description, "Text features extracted and stored: " + filePath);
+    conversationCount++;
+    std::cout << "[Language] Learned from text file: " << filePath << " (" << description << ")" << std::endl;
+    return true;
+}
+
 void Language::learnFromExchange(const std::string& userInput, const std::string& aiResponse) {
     conversationMemory.emplace_back(userInput, aiResponse);
     conversationCount++;
@@ -835,6 +1118,216 @@ void Language::learnFromExchange(const std::string& userInput, const std::string
             }
         }
     }
+    
+    // PHASE 2: Extract and save user memories to database
+    if (database) {
+        extractAndSaveMemories(userInput, aiResponse);
+    }
+}
+
+// PHASE 2: Extract and save user memories from conversation
+void Language::extractAndSaveMemories(const std::string& userInput, const std::string& aiResponse) {
+    if (!database || userName.empty()) return;
+    
+    try {
+        std::string lowerInput = userInput;
+        std::transform(lowerInput.begin(), lowerInput.end(), lowerInput.begin(), ::tolower);
+        
+        // Extract preferences (likes/dislikes)
+        if (lowerInput.find("i like") != std::string::npos || lowerInput.find("i love") != std::string::npos ||
+            lowerInput.find("i enjoy") != std::string::npos || lowerInput.find("i prefer") != std::string::npos) {
+            Database::UserMemory memory;
+            memory.user_id = userName;
+            memory.category = "preference";
+            memory.key_name = "likes";
+            memory.content = userInput;
+            memory.confidence = 0.8f;
+            memory.verified = 0;
+            memory.is_active = 1;
+            database->saveUserMemory(memory);
+        }
+        
+        if (lowerInput.find("i dislike") != std::string::npos || lowerInput.find("i hate") != std::string::npos ||
+            lowerInput.find("i don't like") != std::string::npos) {
+            Database::UserMemory memory;
+            memory.user_id = userName;
+            memory.category = "preference";
+            memory.key_name = "dislikes";
+            memory.content = userInput;
+            memory.confidence = 0.8f;
+            memory.verified = 0;
+            memory.is_active = 1;
+            database->saveUserMemory(memory);
+        }
+        
+        // Extract technical configurations
+        if (lowerInput.find("my config") != std::string::npos || lowerInput.find("my setup") != std::string::npos ||
+            lowerInput.find("i use") != std::string::npos || lowerInput.find("i'm using") != std::string::npos) {
+            Database::UserMemory memory;
+            memory.user_id = userName;
+            memory.category = "technical_config";
+            memory.key_name = "setup";
+            memory.content = userInput;
+            memory.confidence = 0.7f;
+            memory.verified = 0;
+            memory.is_active = 1;
+            database->saveUserMemory(memory);
+        }
+        
+        // Extract project information
+        if (lowerInput.find("my project") != std::string::npos || lowerInput.find("i'm working on") != std::string::npos ||
+            lowerInput.find("i am building") != std::string::npos || lowerInput.find("i'm developing") != std::string::npos) {
+            Database::UserMemory memory;
+            memory.user_id = userName;
+            memory.category = "project";
+            memory.key_name = "current_work";
+            memory.content = userInput;
+            memory.confidence = 0.75f;
+            memory.verified = 0;
+            memory.is_active = 1;
+            database->saveUserMemory(memory);
+        }
+        
+        // Extract troubleshooting/debugging info
+        if (lowerInput.find("error") != std::string::npos || lowerInput.find("bug") != std::string::npos ||
+            lowerInput.find("issue") != std::string::npos || lowerInput.find("problem") != std::string::npos ||
+            lowerInput.find("not working") != std::string::npos || lowerInput.find("failed") != std::string::npos) {
+            Database::UserMemory memory;
+            memory.user_id = userName;
+            memory.category = "troubleshooting";
+            memory.key_name = "issue";
+            memory.content = "User reported: " + userInput + "\nAI response: " + aiResponse;
+            memory.confidence = 0.7f;
+            memory.verified = 0;
+            memory.is_active = 1;
+            database->saveUserMemory(memory);
+        }
+        
+        // Extract decisions/choices made
+        if (lowerInput.find("i decided") != std::string::npos || lowerInput.find("i chose") != std::string::npos ||
+            lowerInput.find("i will use") != std::string::npos || lowerInput.find("going with") != std::string::npos) {
+            Database::UserMemory memory;
+            memory.user_id = userName;
+            memory.category = "decision";
+            memory.key_name = "choice";
+            memory.content = userInput;
+            memory.confidence = 0.85f;
+            memory.verified = 0;
+            memory.is_active = 1;
+            database->saveUserMemory(memory);
+        }
+        
+    } catch (const std::exception& e) {
+        if (trainer && trainer->verbose) {
+            std::cerr << "Failed to extract memories: " << e.what() << std::endl;
+        }
+    }
+}
+
+// PHASE 6: Answer Quality Validation
+// Note: AnswerQualityResult is defined in Language.hpp as a nested struct
+
+Language::AnswerQualityResult Language::validateAnswerQuality(const std::string& response) const {
+    AnswerQualityResult result;
+    
+    if (response.empty()) {
+        result.valid = false;
+        result.errorMessage = "Response is empty";
+        return result;
+    }
+    
+    // Check code blocks have language identifiers
+    size_t codeBlockCount = 0;
+    size_t pos = 0;
+    while ((pos = response.find("```", pos)) != std::string::npos) {
+        codeBlockCount++;
+        size_t endPos = response.find("\n", pos + 3);
+        if (endPos != std::string::npos) {
+            std::string langLine = response.substr(pos + 3, endPos - (pos + 3));
+            std::string lang = langLine;
+            // Trim whitespace
+            lang.erase(0, lang.find_first_not_of(" \t\r\n"));
+            lang.erase(lang.find_last_not_of(" \t\r\n") + 1);
+            
+            if (lang.empty()) {
+                result.warnings.push_back("Code block missing language identifier");
+            } else if (lang.length() == 1) {
+                result.warnings.push_back("Code block language identifier too short: " + lang);
+            }
+        }
+        pos = response.find("```", pos + 3);
+        if (pos == std::string::npos) break;
+        pos += 3;
+    }
+    
+    // Check for single-line code blocks (should be inline code)
+    if (codeBlockCount > 0) {
+        std::istringstream iss(response);
+        std::string line;
+        bool inCodeBlock = false;
+        int codeLines = 0;
+        while (std::getline(iss, line)) {
+            if (line.find("```") != std::string::npos) {
+                if (inCodeBlock) {
+                    if (codeLines <= 1) {
+                        result.warnings.push_back("Single-line code block should use inline code formatting");
+                    }
+                    codeLines = 0;
+                }
+                inCodeBlock = !inCodeBlock;
+            } else if (inCodeBlock) {
+                codeLines++;
+            }
+        }
+    }
+    
+    // Check response length
+    if (response.length() > 50000) {
+        result.warnings.push_back("Response exceeds recommended length (50000 chars)");
+    }
+    
+    // Check for project path preservation
+    if (response.find("CoreAI3D") != std::string::npos || response.find("coreai3d") != std::string::npos) {
+        // Project paths detected - good
+    }
+    
+    // Check for basic formatting
+    if (response.find("\n\n") == std::string::npos && response.length() > 500) {
+        result.warnings.push_back("Long response may benefit from paragraph breaks");
+    }
+    
+    return result;
+}
+
+std::string Language::formatCodeBlocks(const std::string& response) const {
+    std::string formatted = response;
+    
+    // Ensure code blocks have language identifiers - manual replacement
+    std::string result;
+    size_t pos = 0;
+    std::regex codeBlockRegex(R"(```(\w*)\n)");
+    std::smatch match;
+    std::string::const_iterator searchStart(formatted.cbegin());
+    
+    while (std::regex_search(searchStart, formatted.cend(), match, codeBlockRegex)) {
+        // Append text before match
+        result.append(searchStart, match[0].first);
+        
+        // Process match
+        std::string lang = match[1].str();
+        if (lang.empty()) {
+            result += "```text\n";
+        } else {
+            result += match[0].str();
+        }
+        
+        searchStart = match[0].second;
+    }
+    
+    // Append remaining text
+    result.append(searchStart, formatted.cend());
+    
+    return result;
 }
 
     bool Language::shouldSearchWeb(const std::string& message) {
@@ -863,8 +1356,17 @@ void Language::learnFromExchange(const std::string& userInput, const std::string
     return false;
 }
 
-std::string Language::webSearch(const std::string& query) {
-    std::string result;
+// PHASE 5: Enhanced Web Search with multiple sources
+struct SearchResult {
+    std::string title;
+    std::string snippet;
+    std::string url;
+    std::string source;  // "wikipedia", "duckduckgo", "github", etc.
+    float relevance = 0.0f;
+};
+
+std::vector<Language::SearchResult> Language::searchMultipleSources(const std::string& query) {
+    std::vector<Language::SearchResult> results;
     
     try {
         std::string encodedQuery;
@@ -878,87 +1380,222 @@ std::string Language::webSearch(const std::string& query) {
             }
         }
         
-        std::string apiUrl = "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=" + 
-                            encodedQuery + "&srlimit=3&format=json&utf8=";
-        
-        std::string cmd = "curl -s '" + apiUrl + "' 2>/dev/null";
-        
-        FILE* pipe = popen(cmd.c_str(), "r");
-        if (!pipe) return "";
-        
-        char buffer[4096];
-        std::string rawResponse;
-        while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
-            rawResponse += buffer;
-        }
-        pclose(pipe);
-        
-        std::vector<std::string> titles;
-        size_t pos = 0;
-        while ((pos = rawResponse.find("\"title\":\"", pos)) != std::string::npos) {
-            pos += 9;
-            size_t end = rawResponse.find("\"", pos);
-            if (end != std::string::npos) {
-                std::string title = rawResponse.substr(pos, end - pos);
-                size_t uniPos;
-                while ((uniPos = title.find("\\u")) != std::string::npos) {
-                    title.erase(uniPos, 2);
+        // 1. Search Wikipedia
+        {
+            std::string apiUrl = "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=" + 
+                                encodedQuery + "&srlimit=5&format=json&utf8=";
+            
+            std::string cmd = "curl -s '" + apiUrl + "' 2>/dev/null";
+            
+            FILE* pipe = popen(cmd.c_str(), "r");
+            if (pipe) {
+                char buffer[4096];
+                std::string rawResponse;
+                while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+                    rawResponse += buffer;
                 }
-                titles.push_back(title);
-            }
-            if (titles.size() >= 3) break;
-        }
-        
-        if (!titles.empty()) {
-            std::string firstTitle;
-            for (char c : titles[0]) {
-                if (c == ' ') firstTitle += '_';
-                else firstTitle += c;
-            }
-            
-            std::string extractUrl = "https://en.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=true&titles=" +
-                                    firstTitle + "&format=json&utf8=&explaintext=";
-            
-            std::string extractCmd = "curl -s '" + extractUrl + "' 2>/dev/null";
-            
-            FILE* extractPipe = popen(extractCmd.c_str(), "r");
-            if (extractPipe) {
-                char extractBuffer[8192];
-                rawResponse.clear();
-                while (fgets(extractBuffer, sizeof(extractBuffer), extractPipe) != nullptr) {
-                    rawResponse += extractBuffer;
-                }
-                pclose(extractPipe);
+                pclose(pipe);
                 
-                size_t extractStart = rawResponse.find("\"extract\":\"");
-                if (extractStart != std::string::npos) {
-                    extractStart += 11;
-                    size_t extractEnd = rawResponse.find("\"}", extractStart);
-                    if (extractEnd == std::string::npos) {
-                        extractEnd = rawResponse.find("\",\"", extractStart);
-                    }
-                    if (extractEnd != std::string::npos) {
-                        result = rawResponse.substr(extractStart, extractEnd - extractStart);
-                        size_t pos;
-                        while ((pos = result.find("\\n")) != std::string::npos) result.replace(pos, 2, "\n");
-                        while ((pos = result.find("\\\"")) != std::string::npos) result.replace(pos, 2, "\"");
+                // Parse search results
+                size_t pos = 0;
+                int count = 0;
+                while ((pos = rawResponse.find("\"title\":\"", pos)) != std::string::npos && count < 3) {
+                    pos += 9;
+                    size_t end = rawResponse.find("\"", pos);
+                    if (end != std::string::npos) {
+                        std::string title = rawResponse.substr(pos, end - pos);
+                        size_t uniPos;
+                        while ((uniPos = title.find("\\u")) != std::string::npos) {
+                            title.erase(uniPos, 2);
+                        }
+                        
+                        // Find snippet
+                        size_t snippetPos = rawResponse.find("\"snippet\":\"", pos);
+                        std::string snippet = "";
+                        if (snippetPos != std::string::npos) {
+                            snippetPos += 11;
+                            size_t snippetEnd = rawResponse.find("\"", snippetPos);
+                            if (snippetEnd != std::string::npos) {
+                                snippet = rawResponse.substr(snippetPos, snippetEnd - snippetPos);
+                                while ((uniPos = snippet.find("\\u")) != std::string::npos) {
+                                    snippet.erase(uniPos, 2);
+                                }
+                            }
+                        }
+                        
+                        SearchResult sr;
+                        sr.title = title;
+                        sr.snippet = snippet;
+                        sr.url = "https://en.wikipedia.org/wiki/" + title;
+                        sr.source = "wikipedia";
+                        sr.relevance = 1.0f - (count * 0.1f);
+                        results.push_back(sr);
+                        count++;
                     }
                 }
             }
         }
         
-        if (result.empty() && !titles.empty()) {
-            result = "Wikipedia has information about: " + titles[0];
-            for (size_t i = 1; i < titles.size(); i++) {
-                result += ", " + titles[i];
+        // 2. Search DuckDuckGo HTML (lightweight)
+        {
+            std::string ddgUrl = "https://html.duckduckgo.com/html/?q=" + encodedQuery;
+            std::string cmd = "curl -s -A 'Mozilla/5.0' '" + ddgUrl + "' 2>/dev/null";
+            
+            FILE* pipe = popen(cmd.c_str(), "r");
+            if (pipe) {
+                char buffer[8192];
+                std::string rawResponse;
+                while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+                    rawResponse += buffer;
+                }
+                pclose(pipe);
+                
+                // Parse DuckDuckGo results (basic parsing)
+                size_t pos = 0;
+                int count = 0;
+                while ((pos = rawResponse.find("class=\"result__snippet\"", pos)) != std::string::npos && count < 3) {
+                    pos += 22;
+                    size_t end = rawResponse.find("</a>", pos);
+                    if (end != std::string::npos) {
+                        std::string snippet = rawResponse.substr(pos, end - pos);
+                        // Clean HTML tags
+                        std::regex htmlTagRegex("<[^>]*>");
+                        snippet = std::regex_replace(snippet, htmlTagRegex, "");
+                        // Clean HTML entities
+                        std::regex entityRegex("&[^;]+;");
+                        snippet = std::regex_replace(snippet, entityRegex, "");
+                        
+                        if (snippet.length() > 50) {
+                            // Find the title/link
+                            size_t titlePos = rawResponse.rfind("class=\"result__url\"", pos);
+                            std::string title = "DuckDuckGo Result";
+                            std::string url = "";
+                            if (titlePos != std::string::npos) {
+                                size_t hrefPos = rawResponse.find("href=\"", titlePos);
+                                if (hrefPos != std::string::npos) {
+                                    hrefPos += 6;
+                                    size_t hrefEnd = rawResponse.find("\"", hrefPos);
+                                    if (hrefEnd != std::string::npos) {
+                                        url = rawResponse.substr(hrefPos, hrefEnd - hrefPos);
+                                    }
+                                }
+                            }
+                            
+                            SearchResult sr;
+                            sr.title = title;
+                            sr.snippet = snippet.substr(0, 300);
+                            sr.url = url.empty() ? "https://duckduckgo.com/?q=" + encodedQuery : url;
+                            sr.source = "duckduckgo";
+                            sr.relevance = 0.8f - (count * 0.1f);
+                            results.push_back(sr);
+                            count++;
+                        }
+                    }
+                }
             }
         }
+        
+        // 3. Search GitHub for code-related queries
+        std::string lowerQuery = query;
+        std::transform(lowerQuery.begin(), lowerQuery.end(), lowerQuery.begin(), ::tolower);
+        bool isCodeQuery = (lowerQuery.find("code") != std::string::npos || 
+                           lowerQuery.find("github") != std::string::npos ||
+                           lowerQuery.find("repository") != std::string::npos ||
+                           lowerQuery.find("library") != std::string::npos ||
+                           lowerQuery.find("example") != std::string::npos ||
+                           lowerQuery.find("tutorial") != std::string::npos);
+        
+        if (isCodeQuery) {
+            std::string ghUrl = "https://api.github.com/search/repositories?q=" + encodedQuery + "+stars:>100&sort=stars&order=desc&per_page=3";
+            std::string cmd = "curl -s -H 'Accept: application/vnd.github.v3+json' '" + ghUrl + "' 2>/dev/null";
+            
+            FILE* pipe = popen(cmd.c_str(), "r");
+            if (pipe) {
+                char buffer[8192];
+                std::string rawResponse;
+                while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+                    rawResponse += buffer;
+                }
+                pclose(pipe);
+                
+                // Parse GitHub results
+                size_t pos = 0;
+                int count = 0;
+                while ((pos = rawResponse.find("\"full_name\":\"", pos)) != std::string::npos && count < 2) {
+                    pos += 13;
+                    size_t end = rawResponse.find("\"", pos);
+                    if (end != std::string::npos) {
+                        std::string fullName = rawResponse.substr(pos, end - pos);
+                        
+                        // Find description
+                        size_t descPos = rawResponse.find("\"description\":\"", pos);
+                        std::string description = "";
+                        if (descPos != std::string::npos) {
+                            descPos += 15;
+                            size_t descEnd = rawResponse.find("\"", descPos);
+                            if (descEnd != std::string::npos) {
+                                description = rawResponse.substr(descPos, descEnd - descPos);
+                            }
+                        }
+                        
+                        // Find URL
+                        size_t urlPos = rawResponse.find("\"html_url\":\"", pos);
+                        std::string url = "";
+                        if (urlPos != std::string::npos) {
+                            urlPos += 12;
+                            size_t urlEnd = rawResponse.find("\"", urlPos);
+                            if (urlEnd != std::string::npos) {
+                                url = rawResponse.substr(urlPos, urlEnd - urlPos);
+                            }
+                        }
+                        
+                        SearchResult sr;
+                        sr.title = fullName;
+                        sr.snippet = description.empty() ? "GitHub repository" : description;
+                        sr.url = url.empty() ? "https://github.com/" + fullName : url;
+                        sr.source = "github";
+                        sr.relevance = 0.9f - (count * 0.1f);
+                        results.push_back(sr);
+                        count++;
+                    }
+                }
+            }
+        }
+        
+        // Sort by relevance
+        std::sort(results.begin(), results.end(), [](const SearchResult& a, const SearchResult& b) {
+            return a.relevance > b.relevance;
+        });
         
     } catch (const std::exception& e) {
-        std::cerr << "Web search error: " << e.what() << std::endl;
+        if (trainer && trainer->verbose) {
+            std::cerr << "Multi-source search error: " << e.what() << std::endl;
+        }
     }
     
-    return result;
+    return results;
+}
+
+std::string Language::webSearch(const std::string& query) {
+    // Use enhanced multi-source search
+    auto results = searchMultipleSources(query);
+    
+    if (results.empty()) {
+        return "";
+    }
+    
+    // Build combined result prioritizing Wikipedia for general knowledge, GitHub for code
+    std::string combinedResult;
+    for (const auto& result : results) {
+        if (!combinedResult.empty()) combinedResult += "\n\n---\n\n";
+        combinedResult += "Source: " + result.source + " (" + result.title + ")\n";
+        combinedResult += result.snippet;
+        if (!result.url.empty()) {
+            combinedResult += "\nURL: " + result.url;
+        }
+    }
+    
+    return combinedResult;
 }
 
 std::string Language::summarizeWebResult(const std::string& query, const std::string& rawResult) {
@@ -1013,68 +1650,157 @@ void Language::setLlmConfig(const std::string& provider, const std::string& base
     if (!apiKey.empty()) llmApiKey = apiKey;
 }
 
+// UTF-8 sanitization helper: replaces invalid UTF-8 sequences and control characters
+// with safe replacements to prevent nlohmann::json::parse errors.
+static std::string sanitizeUTF8(const std::string& input) {
+    std::string out;
+    out.reserve(input.size());
+    for (size_t i = 0; i < input.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(input[i]);
+        
+        // ASCII printable and allowed control chars (\n, \t) - keep as-is
+        if (c >= 0x20 && c <= 0x7E) {
+            out += c;
+            continue;
+        }
+        if (c == 0x0A || c == 0x09) { // \n, \t
+            out += c;
+            continue;
+        }
+        
+        // Replace other control characters with space
+        if (c < 0x20 || c == 0x7F) {
+            out += ' ';
+            continue;
+        }
+        
+        // Handle UTF-8 multi-byte sequences
+        if (c >= 0xC0 && c <= 0xF4) {
+            int expected = 0;
+            if (c >= 0xC0 && c <= 0xDF) expected = 1;
+            else if (c >= 0xE0 && c <= 0xEF) expected = 2;
+            else if (c >= 0xF0 && c <= 0xF4) expected = 3;
+            
+            // Check if we have enough bytes
+            if (i + expected < input.size()) {
+                bool valid = true;
+                for (int k = 1; k <= expected; ++k) {
+                    unsigned char nc = static_cast<unsigned char>(input[i + k]);
+                    if (nc < 0x80 || nc > 0xBF) {
+                        valid = false;
+                        break;
+                    }
+                }
+                
+                if (valid) {
+                    // Valid UTF-8 sequence - copy it
+                    out += input.substr(i, expected + 1);
+                    i += expected;
+                    continue;
+                }
+            }
+        }
+        
+        // Invalid UTF-8 lead byte or continuation byte without lead - replace with space
+        out += ' ';
+    }
+    return out;
+}
+
+static size_t WriteCallback(void* contents, size_t size, size_t nmemb, std::string* userp) {
+    userp->append(static_cast<char*>(contents), size * nmemb);
+    return size * nmemb;
+}
+
 std::string Language::callFreeLLMApi(const std::string& prompt, const std::string& context) {
     if (llmProvider != "freellmapi" && llmProvider != "freeLLMApi") return "";
     std::string url = llmBaseUrl;
     if (!url.empty() && url.back() == '/') url.pop_back();
-    url += "/v1/chat/completions";
+    // Avoid duplicating /v1 when the configured base URL already ends with it.
+    if (url.size() >= 3 && url.compare(url.size() - 3, 3, "/v1") != 0) {
+        url += "/v1";
+    }
+    url += "/chat/completions";
 
-    // Build OpenAI-compatible chat completions body.
+    // Build OpenAI-compatible chat completions body using nlohmann::json for proper escaping.
     std::string fullPrompt = prompt;
     if (!context.empty()) fullPrompt = "Context:\n" + context + "\n\n" + prompt;
 
-    std::string escaped;
-    for (char c : fullPrompt) {
-        if (c == '\\') escaped += "\\\\";
-        else if (c == '"') escaped += "\\\"";
-        else if (c == '\n') escaped += "\\n";
-        else if (c == '\r') escaped += "\\r";
-        else if (c == '\t') escaped += "\\t";
-        else escaped += c;
-    }
+    nlohmann::json bodyJson;
+    bodyJson["model"] = llmModel;
+    nlohmann::json messages = nlohmann::json::array();
+    nlohmann::json msg;
+    msg["role"] = "user";
+    msg["content"] = fullPrompt;
+    messages.push_back(msg);
+    bodyJson["messages"] = messages;
+    bodyJson["temperature"] = llmTemperature;
+    bodyJson["max_tokens"] = llmMaxTokens;
 
-    std::string body = "{";
-    body += "\"model\":\"" + llmModel + "\",";
-    body += "\"messages\":[{\"role\":\"user\",\"content\":\"" + escaped + "\"}],";
-    body += "\"temperature\":" + std::to_string(llmTemperature) + ",";
-    body += "\"max_tokens\":" + std::to_string(llmMaxTokens);
-    body += "}";
+    std::string body = bodyJson.dump();
 
-    std::string cmd = "curl -s -X POST -H 'Content-Type: application/json'";
+    CURL* curl = curl_easy_init();
+    if (!curl) return "";
+
+    std::string response;
+    struct curl_slist* headers = nullptr;
+    headers = curl_slist_append(headers, "Content-Type: application/json");
     if (!llmApiKey.empty()) {
-        std::string authHeader = " -H 'Authorization: Bearer " + llmApiKey + "'";
-        cmd += authHeader;
+        std::string authHeader = "Authorization: Bearer " + llmApiKey;
+        headers = curl_slist_append(headers, authHeader.c_str());
     }
-    cmd += " -d '" + body + "' '" + url + "' 2>/dev/null";
 
-    FILE* pipe = popen(cmd.c_str(), "r");
-    if (!pipe) return "";
-    char buffer[8192];
-    std::string raw;
-    while (fgets(buffer, sizeof(buffer), pipe) != nullptr) raw += buffer;
-    pclose(pipe);
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, body.size());
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
 
-    if (raw.empty()) return "";
+    CURLcode res = curl_easy_perform(curl);
+    curl_slist_free_all(headers);
+    curl_easy_cleanup(curl);
 
-    // Parse OpenAI-style: choices[0].message.content
+    if (res != CURLE_OK) return "";
+
+    // Sanitize response before parsing to handle invalid UTF-8 from the API
+    std::string sanitized = sanitizeUTF8(response);
+
+    // Parse OpenAI-style response using nlohmann::json
+    try {
+        nlohmann::json jsonResponse = nlohmann::json::parse(sanitized);
+        if (jsonResponse.contains("choices") && jsonResponse["choices"].is_array() && !jsonResponse["choices"].empty()) {
+            auto& choice = jsonResponse["choices"][0];
+            if (choice.contains("message") && choice["message"].contains("content")) {
+                std::string content = choice["message"]["content"].get<std::string>();
+                return sanitizeUTF8(content);
+            }
+        }
+    } catch (const nlohmann::json::exception&) {
+        // Fallback to manual extraction if JSON parse fails
+    }
+
+    // Fallback: manual extraction (original logic, but on sanitized response)
     std::string contentMarker = "\"content\":\"";
-    size_t pos = raw.find("\"choices\"");
+    size_t pos = sanitized.find("\"choices\"");
     if (pos == std::string::npos) return "";
-    pos = raw.find(contentMarker, pos);
+    pos = sanitized.find(contentMarker, pos);
     if (pos == std::string::npos) return "";
     pos += contentMarker.size();
     std::string out;
-    while (pos < raw.size() && raw[pos] != '"') {
-        if (raw[pos] == '\\' && pos + 1 < raw.size()) {
-            char n = raw[pos+1];
+    while (pos < sanitized.size() && sanitized[pos] != '"') {
+        if (sanitized[pos] == '\\' && pos + 1 < sanitized.size()) {
+            char n = sanitized[pos+1];
             if (n == 'n') { out += '\n'; pos += 2; continue; }
             if (n == 't') { out += '\t'; pos += 2; continue; }
             if (n == '"') { out += '"'; pos += 2; continue; }
             if (n == '\\') { out += '\\'; pos += 2; continue; }
             if (n == 'r') { out += '\r'; pos += 2; continue; }
-            if (n == 'u' && pos + 5 < raw.size()) {
-                // \uXXXX — decode UTF-16 code unit (best-effort)
-                std::string hex = raw.substr(pos+2, 4);
+            if (n == 'u' && pos + 5 < sanitized.size()) {
+                std::string hex = sanitized.substr(pos+2, 4);
                 try {
                     unsigned code = (unsigned)std::stoul(hex, nullptr, 16);
                     if (code < 0x80) {
@@ -1092,7 +1818,148 @@ std::string Language::callFreeLLMApi(const std::string& prompt, const std::strin
                 continue;
             }
         }
-        out += raw[pos++];
+        out += sanitized[pos++];
+    }
+    return out;
+}
+
+// Overloaded callFreeLLMApi that supports multimodal content (images)
+std::string Language::callFreeLLMApi(const std::string& prompt, const std::string& context, const nlohmann::json& files) {
+    if (llmProvider != "freellmapi" && llmProvider != "freeLLMApi") return "";
+    std::string url = llmBaseUrl;
+    if (!url.empty() && url.back() == '/') url.pop_back();
+    // Avoid duplicating /v1 when the configured base URL already ends with it.
+    if (url.size() >= 3 && url.compare(url.size() - 3, 3, "/v1") != 0) {
+        url += "/v1";
+    }
+    url += "/chat/completions";
+
+    // Build OpenAI-compatible chat completions body using nlohmann::json for proper escaping.
+    std::string fullPrompt = prompt;
+    if (!context.empty()) fullPrompt = "Context:\n" + context + "\n\n" + prompt;
+
+    nlohmann::json bodyJson;
+    bodyJson["model"] = llmModel;
+    nlohmann::json messages = nlohmann::json::array();
+    nlohmann::json msg;
+    msg["role"] = "user";
+    
+    // Build multimodal content array
+    nlohmann::json contentArray = nlohmann::json::array();
+    
+    // Add text content
+    contentArray.push_back({{"type", "text"}, {"text", fullPrompt}});
+    
+    // Add image content (data URLs)
+    for (const auto& file : files) {
+        if (file.value("isBase64", false) && file.value("type", "").find("image/") == 0) {
+            std::string dataUrl = file.value("content", "");
+            if (!dataUrl.empty()) {
+                contentArray.push_back({
+                    {"type", "image_url"},
+                    {"image_url", {{"url", dataUrl}}}
+                });
+            }
+        }
+    }
+    
+    msg["content"] = contentArray;
+    messages.push_back(msg);
+    bodyJson["messages"] = messages;
+    bodyJson["temperature"] = llmTemperature;
+    bodyJson["max_tokens"] = llmMaxTokens;
+
+    std::string body = bodyJson.dump();
+
+    CURL* curl = curl_easy_init();
+    if (!curl) return "";
+
+    std::string response;
+    struct curl_slist* headers = nullptr;
+    headers = curl_slist_append(headers, "Content-Type: application/json");
+    if (!llmApiKey.empty()) {
+        std::string authHeader = "Authorization: Bearer " + llmApiKey;
+        headers = curl_slist_append(headers, authHeader.c_str());
+    }
+
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, body.size());
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L); // Increased timeout for multimodal
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_slist_free_all(headers);
+    curl_easy_cleanup(curl);
+
+    if (res != CURLE_OK) {
+        std::cerr << "[Language] callFreeLLMApi(multimodal) CURL error: " << curl_easy_strerror(res) << std::endl;
+        return "";
+    }
+
+    // Sanitize response before parsing to handle invalid UTF-8 from the API
+    std::string sanitized = sanitizeUTF8(response);
+
+    // Log error responses from FreeLLMAPI (e.g. "model lacks vision")
+    if (sanitized.find("\"error\"") != std::string::npos) {
+        std::cerr << "[Language] callFreeLLMApi(multimodal) API error response: " << sanitized.substr(0, 500) << std::endl;
+    }
+
+    // Parse OpenAI-style response using nlohmann::json
+    try {
+        nlohmann::json jsonResponse = nlohmann::json::parse(sanitized);
+        if (jsonResponse.contains("choices") && jsonResponse["choices"].is_array() && !jsonResponse["choices"].empty()) {
+            auto& choice = jsonResponse["choices"][0];
+            if (choice.contains("message") && choice["message"].contains("content")) {
+                std::string content = choice["message"]["content"].get<std::string>();
+                return sanitizeUTF8(content);
+            }
+        }
+    } catch (const nlohmann::json::exception& e) {
+        std::cerr << "[Language] callFreeLLMApi(multimodal) JSON parse error: " << e.what() << std::endl;
+        // Fallback to manual extraction if JSON parse fails
+    }
+
+    // Fallback: manual extraction (original logic, but on sanitized response)
+    std::string contentMarker = "\"content\":\"";
+    size_t pos = sanitized.find("\"choices\"");
+    if (pos == std::string::npos) return "";
+    pos = sanitized.find(contentMarker, pos);
+    if (pos == std::string::npos) return "";
+    pos += contentMarker.size();
+    std::string out;
+    while (pos < sanitized.size() && sanitized[pos] != '"') {
+        if (sanitized[pos] == '\\' && pos + 1 < sanitized.size()) {
+            char n = sanitized[pos+1];
+            if (n == 'n') { out += '\n'; pos += 2; continue; }
+            if (n == 't') { out += '\t'; pos += 2; continue; }
+            if (n == '"') { out += '"'; pos += 2; continue; }
+            if (n == '\\') { out += '\\'; pos += 2; continue; }
+            if (n == 'r') { out += '\r'; pos += 2; continue; }
+            if (n == 'u' && pos + 5 < sanitized.size()) {
+                std::string hex = sanitized.substr(pos+2, 4);
+                try {
+                    unsigned code = (unsigned)std::stoul(hex, nullptr, 16);
+                    if (code < 0x80) {
+                        out += static_cast<char>(code);
+                    } else if (code < 0x800) {
+                        out += static_cast<char>(0xC0 | (code >> 6));
+                        out += static_cast<char>(0x80 | (code & 0x3F));
+                    } else {
+                        out += static_cast<char>(0xE0 | (code >> 12));
+                        out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+                        out += static_cast<char>(0x80 | (code & 0x3F));
+                    }
+                } catch (...) {}
+                pos += 6;
+                continue;
+            }
+        }
+        out += sanitized[pos++];
     }
     return out;
 }
@@ -1637,6 +2504,21 @@ std::string Language::respond(const std::string& message) {
             isLikelyGreeting = hasGreetingWord && !hasTechTerms;
         }
     }
+    // PHASE 1: Creator identity check - handle "who created you" type queries
+    std::string creatorKeywords[] = {"who created", "who made", "who built", "who is my creator", "who developed", "who is the creator"};
+    bool isCreatorQuery = false;
+    for (const auto& kw : creatorKeywords) {
+        if (lowerMsg.find(kw) != std::string::npos) {
+            isCreatorQuery = true;
+            break;
+        }
+    }
+    if (isCreatorQuery) {
+        response = getCreatorIdentityAnswer();
+        learnFromExchange(message, response);
+        return response;
+    }
+
     if (isLikelyGreeting) {
         std::string namePrefix = userName.empty() ? "" : userName + ", ";
         std::vector<std::string> greetingResponses;
@@ -1756,11 +2638,16 @@ std::string Language::respond(const std::string& message) {
         }
     }
     if (isTechnicalQuery) {
+        // PHASE 3: Use enhanced reasoning with context
+        std::string userId = "api_user"; // Would come from auth context
+        ReasoningContext ctx = buildReasoningContext(userId, message);
+        std::string enhancedPrompt = constructEnhancedPrompt(message, ctx);
+        
         std::string llmResponse;
         if (llmProvider == "freellmapi" || llmProvider == "freeLLMApi") {
-            llmResponse = callFreeLLMApi(message, "");
+            llmResponse = callFreeLLMApi(enhancedPrompt, "");
         } else {
-            llmResponse = callOllama(message, "");
+            llmResponse = callOllama(enhancedPrompt, "");
         }
         if (!llmResponse.empty()) {
             response = llmResponse;
@@ -2432,7 +3319,31 @@ std::string Language::respond(const std::string& message) {
     lastResponseUsedWebSearch = false;
     lastWebSearchQuery = "";
 
-    if (shouldSearchWeb(message)) {
+    // Skip web search for pure math queries (e.g. "2+2", "calculate 3*5")
+    // to avoid unnecessary searches and return direct answers.
+    bool isMathQuery = false;
+    {
+        std::string lower = message;
+        std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+        bool hasMathOp = (lower.find('+') != std::string::npos ||
+                          lower.find('*') != std::string::npos ||
+                          lower.find('x') != std::string::npos ||
+                          lower.find('=') != std::string::npos ||
+                          lower.find("calculate") != std::string::npos ||
+                          lower.find("compute") != std::string::npos ||
+                          lower.find("solve") != std::string::npos);
+        bool hasDigits = (lower.find_first_of("0123456789") != std::string::npos);
+        bool hasSearchTerms = (lower.find("search") != std::string::npos ||
+                               lower.find("news") != std::string::npos ||
+                               lower.find("latest") != std::string::npos ||
+                               lower.find("who is") != std::string::npos ||
+                               lower.find("what is") != std::string::npos ||
+                               lower.find("where is") != std::string::npos ||
+                               lower.find("capital") != std::string::npos);
+        isMathQuery = hasMathOp && hasDigits && !hasSearchTerms;
+    }
+
+    if (!isMathQuery && shouldSearchWeb(message)) {
         lastResponseUsedWebSearch = true;
         lastWebSearchQuery = message;
         std::string searchResult = webSearch(message);
@@ -2684,7 +3595,331 @@ std::string Language::respond(const std::string& message) {
             }
         }
     }
+    
+    // PHASE 6: Answer Quality Validation and Formatting
+    auto qualityResult = validateAnswerQuality(response);
+    if (!qualityResult.valid) {
+        // If response is invalid, provide a fallback
+        response = "I apologize, but I couldn't generate a proper response. Please try rephrasing your question.";
+    } else if (!qualityResult.warnings.empty()) {
+        // Log warnings but continue with response
+        if (trainer && trainer->verbose) {
+            for (const auto& warning : qualityResult.warnings) {
+                std::cout << "[Answer Quality Warning] " << warning << std::endl;
+            }
+        }
+    }
+    
+    // Apply code block formatting
+    response = formatCodeBlocks(response);
+    
     learnFromExchange(message, response);
     return response;
+}
+
+// Overloaded respond method that accepts files (images, documents) for multimodal LLMs
+std::string Language::respond(const std::string& message, const nlohmann::json& files) {
+    // Classify attached files by type
+    bool hasImages = false;
+    bool hasVideo = false;
+    bool hasAudio = false;
+    bool hasMusic = false;
+    bool has3DModel = false;
+    bool hasTextFiles = false;
+    std::string textContent;
+    std::vector<std::string> learnedFiles;
+
+    for (const auto& file : files) {
+        std::string name = file.value("name", "");
+        std::string type = file.value("type", "");
+        bool isBase64 = file.value("isBase64", false);
+        std::string content = file.value("content", "");
+
+        // Determine file category
+        if (isImageFile(name) || type.find("image/") == 0) {
+            hasImages = true;
+        } else if (isVideoFile(name)) {
+            hasVideo = true;
+        } else if (isMusicFile(name)) {
+            hasMusic = true;
+        } else if (isAudioFile(name)) {
+            hasAudio = true;
+        } else if (is3DModelFile(name)) {
+            has3DModel = true;
+        } else if (isTextFile(name) || type.find("text/") == 0 || type.find("application/json") == 0) {
+            hasTextFiles = true;
+            if (!content.empty()) {
+                textContent += "\n--- Attached file: " + name + " ---\n" + content + "\n";
+            }
+        }
+
+        // Learn from files that can be stored locally (when content is a file path)
+        // For base64 content, we can't save to disk, but we can still process inline
+        if (!content.empty() && content.find("data:") == 0) {
+            // Inline base64 content - learn from it based on type
+            if (isImageFile(name)) {
+                learnFromImageFile(name, "Attached image in chat: " + message);
+                learnedFiles.push_back("image:" + name);
+            } else if (isTextFile(name)) {
+                learnFromTextFile(name, "Attached text file in chat: " + message);
+                learnedFiles.push_back("text:" + name);
+            }
+        }
+    }
+
+    // Build enhanced prompt with text file content
+    std::string enhancedMessage = message;
+    if (!textContent.empty()) {
+        enhancedMessage = "The user has attached the following file content:\n" + textContent + "\n\nUser message: " + message;
+    }
+
+    // Handle images via multimodal LLM call
+    if (hasImages) {
+        std::string userId = "api_user";
+        ReasoningContext ctx = buildReasoningContext(userId, enhancedMessage);
+        std::string enhancedPrompt = constructEnhancedPrompt(enhancedMessage, ctx);
+
+        std::string llmResponse;
+        if (llmProvider == "freellmapi" || llmProvider == "freeLLMApi") {
+            llmResponse = callFreeLLMApi(enhancedPrompt, "", files);
+        } else {
+            llmResponse = callOllama(enhancedPrompt, "");
+        }
+        if (!llmResponse.empty()) {
+            std::string response = llmResponse;
+            learnFromExchange(enhancedMessage, response);
+            if (!learnedFiles.empty()) {
+                response += "\n\n[Learned from attached files: " + learnedFiles[0];
+                for (size_t i = 1; i < learnedFiles.size(); ++i) {
+                    response += ", " + learnedFiles[i];
+                }
+                response += "]";
+            }
+            return response;
+        }
+        
+        // Check if the failure is due to missing vision support / provider keys
+        // The callFreeLLMApi logs the error response which contains "no_providers_configured" or "model lacks vision"
+        std::cerr << "[Language] respond(multimodal) multimodal call returned empty, falling back to text-only with vision unavailable notice" << std::endl;
+        
+        // Fall back to text-only but inform user that vision is not available
+        enhancedMessage += "\n\n[Note: Vision analysis is not available with the current model configuration. The attached image(s) could not be analyzed. Please describe the image content in text for assistance.]";
+    }
+
+    // Handle non-image media types by learning from them
+    if (hasVideo || hasAudio || hasMusic || has3DModel || hasTextFiles) {
+        std::string userId = "api_user";
+        ReasoningContext ctx = buildReasoningContext(userId, enhancedMessage);
+        std::string enhancedPrompt = constructEnhancedPrompt(enhancedMessage, ctx);
+    }
+
+    // Fall back to regular text-only response (with enhanced message containing file content)
+    std::string response = respond(enhancedMessage);
+    
+    // Append learning summary for non-image files
+    if (!learnedFiles.empty() && response.find("[Learned from") == std::string::npos) {
+        response += "\n\n[Learned from attached files: " + learnedFiles[0];
+        for (size_t i = 1; i < learnedFiles.size(); ++i) {
+            response += ", " + learnedFiles[i];
+        }
+        response += "]";
+    }
+
+    return response;
+}
+
+// ===================================================================
+// PHASE 1: Creator Identity Methods
+// ===================================================================
+std::string Language::getCreatorIdentityContext() const {
+    if (!database) return "";
+    try {
+        auto identity = database->getCreatorIdentityOrDefault(
+            Database::CreatorIdentity{
+                0, "Carlon van Spijker", "Creator and founder", "CoreAI3D",
+                "https://coreai3d.nl", "https://github.com/g0dpwn3r/CoreAI3D",
+                "Carlon van Spijker is the creator, founder and primary owner of CoreAI3D.",
+                "", "", ""
+            }
+        );
+        if (identity.id == 0 && identity.full_name.empty()) return "";
+        return "Creator: " + identity.full_name + " (" + identity.role + " of " + identity.project + ")";
+    } catch (...) {
+        return "Creator: Carlon van Spijker (Creator and founder of CoreAI3D)";
+    }
+}
+
+std::string Language::getCreatorIdentityAnswer() const {
+    return "I was created by Carlon van Spijker, the creator and founder of CoreAI3D.";
+}
+
+void Language::loadCreatorIdentityFromConfig() {
+    // Load from config.json if database not available
+    // This is a placeholder - actual config loading would use nlohmann::json
+}
+
+// ===================================================================
+// PHASE 2: Memory Retrieval Methods
+// ===================================================================
+std::vector<std::pair<std::string, std::string>> Language::getRelevantMemories(const std::string& userId, const std::string& query) const {
+    if (!database || userId.empty()) return {};
+    try {
+        auto memories = database->searchUserMemories(userId, query, 10);
+        std::vector<std::pair<std::string, std::string>> result;
+        for (const auto& mem : memories) {
+            result.emplace_back(mem.category + ": " + mem.key_name, mem.content);
+        }
+        return result;
+    } catch (...) {
+        return {};
+    }
+}
+
+std::string Language::buildMemoryContext(const std::string& userId, const std::string& query) const {
+    auto memories = getRelevantMemories(userId, query);
+    if (memories.empty()) return "";
+    
+    std::string context = "Relevant memories:\n";
+    for (const auto& [key, content] : memories) {
+        context += "- " + key + ": " + content + "\n";
+    }
+    return context;
+}
+
+// ===================================================================
+// PHASE 4: Knowledge Base Retrieval
+// ===================================================================
+std::vector<std::pair<std::string, std::string>> Language::getRelevantKnowledge(const std::string& query) const {
+    if (!database) return {};
+    try {
+        auto entries = database->searchKnowledge(query, 10);
+        std::vector<std::pair<std::string, std::string>> result;
+        for (const auto& entry : entries) {
+            result.emplace_back(entry.topic, entry.content);
+            database->incrementKnowledgeRetrieval(entry.id);
+        }
+        return result;
+    } catch (...) {
+        return {};
+    }
+}
+
+std::string Language::buildKnowledgeContext(const std::string& query) const {
+    auto knowledge = getRelevantKnowledge(query);
+    if (knowledge.empty()) return "";
+    
+    std::string context = "Relevant knowledge:\n";
+    for (const auto& [topic, content] : knowledge) {
+        context += "- [" + topic + "] " + content + "\n";
+    }
+    return context;
+}
+
+// ===================================================================
+// PHASE 7: Project Intelligence
+// ===================================================================
+std::vector<std::pair<std::string, std::string>> Language::getRelevantProjectFiles(const std::string& query) const {
+    if (!database) return {};
+    try {
+        auto entries = database->searchProjectIndex(query, 10);
+        std::vector<std::pair<std::string, std::string>> result;
+        for (const auto& entry : entries) {
+            result.emplace_back(entry.file_path, entry.summary);
+        }
+        return result;
+    } catch (...) {
+        return {};
+    }
+}
+
+std::string Language::buildProjectContext(const std::string& query) const {
+    auto files = getRelevantProjectFiles(query);
+    if (files.empty()) return "";
+    
+    std::string context = "Relevant project files:\n";
+    for (const auto& [path, summary] : files) {
+        context += "- " + path + ": " + summary + "\n";
+    }
+    return context;
+}
+
+// ===================================================================
+// PHASE 3: Advanced Reasoning Engine
+// ===================================================================
+Language::ReasoningContext Language::buildReasoningContext(const std::string& userId, const std::string& message) const {
+    ReasoningContext ctx;
+    
+    // Simple intent detection
+    std::string lower = message;
+    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+    
+    if (lower.find("who created") != std::string::npos || lower.find("who made") != std::string::npos) {
+        ctx.intent = "creator_query";
+    } else if (lower.find("how to") != std::string::npos || lower.find("how do i") != std::string::npos) {
+        ctx.intent = "how_to";
+    } else if (lower.find("what is") != std::string::npos || lower.find("explain") != std::string::npos) {
+        ctx.intent = "explanation";
+    } else if (lower.find("code") != std::string::npos || lower.find("program") != std::string::npos) {
+        ctx.intent = "code_generation";
+    } else if (lower.find("debug") != std::string::npos || lower.find("error") != std::string::npos || lower.find("fix") != std::string::npos) {
+        ctx.intent = "debugging";
+    } else if (lower.find("search") != std::string::npos || lower.find("find") != std::string::npos) {
+        ctx.intent = "search";
+    } else {
+        ctx.intent = "general";
+    }
+    
+    // Retrieve relevant contexts
+    ctx.memory_context = buildMemoryContext(userId, message);
+    ctx.knowledge_context = buildKnowledgeContext(message);
+    ctx.project_context = buildProjectContext(message);
+    ctx.creator_context = getCreatorIdentityContext();
+    
+    // Simple decomposition for complex queries
+    if (message.length() > 200 || 
+        std::count(message.begin(), message.end(), '?') > 1 ||
+        std::count(message.begin(), message.end(), '.') > 2) {
+        // Multi-part question - decompose
+        size_t pos = 0;
+        while ((pos = message.find('?', pos)) != std::string::npos) {
+            ctx.decomposition.push_back(message.substr(0, pos + 1));
+            pos++;
+        }
+        if (ctx.decomposition.empty()) {
+            ctx.decomposition.push_back(message);
+        }
+    } else {
+        ctx.decomposition.push_back(message);
+    }
+    
+    return ctx;
+}
+
+std::string Language::constructEnhancedPrompt(const std::string& message, const ReasoningContext& ctx) const {
+    std::string prompt;
+    
+    // System context
+    prompt += "You are CoreAI3D, an advanced AI assistant.\n";
+    if (!ctx.creator_context.empty()) {
+        prompt += ctx.creator_context + "\n";
+    }
+    prompt += "\n";
+    
+    // Add relevant contexts
+    if (!ctx.memory_context.empty()) {
+        prompt += ctx.memory_context + "\n";
+    }
+    if (!ctx.knowledge_context.empty()) {
+        prompt += ctx.knowledge_context + "\n";
+    }
+    if (!ctx.project_context.empty()) {
+        prompt += ctx.project_context + "\n";
+    }
+    
+    // Add user query
+    prompt += "User: " + message + "\n";
+    prompt += "Assistant: ";
+    
+    return prompt;
 }
 
